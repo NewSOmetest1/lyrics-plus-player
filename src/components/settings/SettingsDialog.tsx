@@ -10,6 +10,7 @@ import {
   AudioLines,
   Check,
   ChevronDown,
+  Database,
   Download,
   Eye,
   EyeOff,
@@ -513,6 +514,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const addMusicFolder = usePlayerStore((state) => state.addMusicFolder);
   const removeMusicFolder = usePlayerStore((state) => state.removeMusicFolder);
   const rescanMusicFolders = usePlayerStore((state) => state.rescanMusicFolders);
+  const clearTrackIndex = usePlayerStore((state) => state.clearTrackIndex);
+  const libraryTrackCount = usePlayerStore((state) => state.tracks.length);
   const trackDelays = useTrackDelayStore((state) => state.delays);
   const resetAllTrackDelays = useTrackDelayStore((state) => state.resetAll);
   const currentTrackDelay = currentTrack
@@ -532,6 +535,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   >({});
   const [clearingLyricsCache, setClearingLyricsCache] = useState(false);
   const [confirmClearLyrics, setConfirmClearLyrics] = useState(false);
+  const [confirmClearTrackIndex, setConfirmClearTrackIndex] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -551,6 +555,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 
   useEffect(() => {
     setConfirmClearLyrics(false);
+    setConfirmClearTrackIndex(false);
   }, [open, tab]);
 
   useEffect(() => {
@@ -653,6 +658,22 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setFolderAction("rescan");
     try {
       const result = await rescanMusicFolders();
+      if (result) setFolders(result.folders);
+    } finally {
+      setFolderAction(null);
+    }
+  };
+
+  const handleClearTrackIndex = async () => {
+    if (folderAction) return;
+    if (!confirmClearTrackIndex) {
+      setConfirmClearTrackIndex(true);
+      return;
+    }
+    setConfirmClearTrackIndex(false);
+    setFolderAction("index");
+    try {
+      const result = await clearTrackIndex();
       if (result) setFolders(result.folders);
     } finally {
       setFolderAction(null);
@@ -1315,6 +1336,57 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                         </p>
                       )}
                     </div>
+                  </Section>
+
+                  <Section
+                    icon={<Database className="h-3.5 w-3.5" />}
+                    title="Track index"
+                    description="Cached scan results behind your library"
+                  >
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-medium text-white/55">
+                          Indexed tracks
+                        </p>
+                        <p className="mt-0.5 text-[10px] leading-relaxed text-white/25">
+                          Remove indexed tracks and their cached metadata.
+                          Audio files, playlists, lyrics and settings stay
+                          untouched. Use Rescan Library to index them again.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleClearTrackIndex()}
+                        disabled={
+                          !isDesktop ||
+                          Boolean(folderAction) ||
+                          libraryTrackCount === 0
+                        }
+                        title="Remove every indexed track"
+                        className={cn(
+                          "inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40",
+                          confirmClearTrackIndex
+                            ? "border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/20"
+                            : "border-red-400/20 bg-red-500/[0.08] text-red-300 hover:border-red-400/35 hover:bg-red-500/15 hover:text-red-200",
+                        )}
+                      >
+                        {folderAction === "index" ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        {folderAction === "index"
+                          ? "Clearing…"
+                          : confirmClearTrackIndex
+                            ? "Confirm clear"
+                            : "Clear index"}
+                      </button>
+                    </div>
+                    {libraryTrackCount === 0 && (
+                      <p className="text-[10px] text-white/25">
+                        Nothing is indexed yet.
+                      </p>
+                    )}
                   </Section>
                 </>
               ) : tab === "downloader" ? (

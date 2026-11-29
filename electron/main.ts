@@ -71,6 +71,7 @@ import type {
   MusicFolderRemoveResult,
   MusicFolderRescanResult,
   ScanProgress,
+  TrackIndexClearResult,
 } from "./types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -506,6 +507,16 @@ function registerIpc(): void {
       );
       pruneCoversSoon();
       return { folders: musicFolderSnapshot(), summary };
+    },
+  );
+
+  // Drop the scanned track index without touching sources, playlists, cached
+  // lyrics, settings or audio files. The next scan rebuilds it from disk.
+  ipcMain.handle(
+    "library:clear_index_cache",
+    (): TrackIndexClearResult => {
+      const removedTracks = store.clearTrackIndex();
+      return { folders: musicFolderSnapshot(), removedTracks };
     },
   );
 

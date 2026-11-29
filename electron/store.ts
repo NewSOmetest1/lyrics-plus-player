@@ -433,6 +433,18 @@ export class LibraryStore {
     return removed;
   }
 
+  /**
+   * Remove every indexed track record. Sources, playlists, cached lyrics and
+   * settings are preserved; audio files on disk are never touched.
+   */
+  clearTrackIndex(): number {
+    const removed = this.data.tracks.length;
+    if (removed === 0) return 0;
+    this.data.tracks = [];
+    this.save();
+    return removed;
+  }
+
   getSetting(key: string): string | undefined {
     return this.data.settings[key];
   }

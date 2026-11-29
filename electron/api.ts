@@ -9,6 +9,7 @@ import type {
   ScanProgress,
   ScanSummary,
   TrackFileDeleteResult,
+  TrackIndexClearResult,
   TrackRecord,
 } from "./types";
 
@@ -23,6 +24,7 @@ export type {
   ScanProgress,
   ScanSummary,
   TrackFileDeleteResult,
+  TrackIndexClearResult,
   TrackRecord,
 };
 export type {

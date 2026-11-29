@@ -15,6 +15,7 @@ import type {
   ScanProgress,
   SpotifyAlbumSummary,
   Track,
+  TrackIndexClearResult,
 } from "@/types";
 import { normalizeLyricsMode } from "@/types";
 import { backend } from "@/lib/api";
@@ -314,6 +315,7 @@ interface PlayerState {
     folderPath: string,
   ) => Promise<MusicFolderRemoveResult | null>;
   rescanMusicFolders: () => Promise<MusicFolderRescanResult | null>;
+  clearTrackIndex: () => Promise<TrackIndexClearResult | null>;
   refreshLibrary: () => Promise<void>;
   handlePosition: (snapshot: PlaybackSnapshot) => void;
   handleScanProgress: (progress: ScanProgress) => void;
@@ -1243,6 +1245,32 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       useToastStore.getState().push({
         kind: "error",
         title: "Rescan failed",
+        description: String(error),
+      });
+      return null;
+    }
+  },
+
+  clearTrackIndex: async () => {
+    try {
+      const result = await backend.clearTrackIndex();
+      await get().refreshLibrary();
+      useToastStore.getState().push({
+        kind: result.removedTracks > 0 ? "success" : "info",
+        title:
+          result.removedTracks > 0
+            ? "Track index cleared"
+            : "Track index already empty",
+        description:
+          result.removedTracks > 0
+            ? `${result.removedTracks.toLocaleString()} ${result.removedTracks === 1 ? "track" : "tracks"} removed from the library index. Audio files, playlists, lyrics and settings stay untouched.`
+            : "There are no indexed tracks to remove.",
+      });
+      return result;
+    } catch (error) {
+      useToastStore.getState().push({
+        kind: "error",
+        title: "Could not clear track index",
         description: String(error),
       });
       return null;

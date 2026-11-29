@@ -154,6 +154,12 @@ export interface MusicFolderRescanResult {
   summary: ScanSummary | null;
 }
 
+/** Result of dropping the scanned track index without rescanning. */
+export interface TrackIndexClearResult {
+  folders: MusicFolder[];
+  removedTracks: number;
+}
+
 export type ReleaseType = "single" | "album" | "ep";
 
 export type ArtistSource = "library" | "manual" | "spotify";

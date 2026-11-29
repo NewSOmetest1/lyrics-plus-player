@@ -31,6 +31,7 @@ import type {
   StatsDayRecord,
   Track,
   TrackFileDeleteResult,
+  TrackIndexClearResult,
   TrackStatsRecord,
 } from "@/types";
 import {
@@ -1306,6 +1307,19 @@ export const backend = {
       };
     }
     return electronApi().invoke<MusicFolderRescanResult>("folders:rescan");
+  },
+
+  async clearTrackIndex(): Promise<TrackIndexClearResult> {
+    if (!isElectron) {
+      await sleep(120);
+      return {
+        folders: [{ path: "~/Music/demo", trackCount: 0 }],
+        removedTracks: DEMO_TRACKS.length,
+      };
+    }
+    return electronApi().invoke<TrackIndexClearResult>(
+      "library:clear_index_cache",
+    );
   },
 
   async getPlaylists(): Promise<Playlist[]> {

@@ -40,6 +40,7 @@ export type {
   PreviewPlaybackSource,
   PreviewSourceKind,
   TrackFileDeleteResult,
+  TrackIndexClearResult,
 } from "../electron/api";
 
 /** Accept persisted/legacy mode ids regardless of case or surrounding spaces. */
