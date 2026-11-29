@@ -49,9 +49,9 @@ Screenshots use the built-in demo library from the browser preview.
 - **Lucid UI** — frosted-glass surfaces, cover-colored ambient glow, optional
   noise overlay, frameless window with custom controls and crossfade. Dark and
   light palettes are both tuned for readable lyrics, sliders and format badges.
-- **Full settings panel** — lyrics timing, font size, alignment, transparency,
-  compact lyric window, palette colors, ambient/noise toggles, provider order,
-  music folders and downloader paths.
+- **Full settings panel** — lyrics timing, font size, width, alignment,
+  transparency, compact lyric window, palette colors, ambient/noise toggles,
+  provider order, music folders and downloader paths.
 - **Provider pipeline** — enable, reorder and prioritize lyric sources:
   LRCLIB, Spotify (sp_dc cookie), Musixmatch (autonomous token), embedded tags
   and Genius (public web search, plain text fallback). Local `.lrc` sidecars
@@ -161,6 +161,7 @@ values. Listening history lives in `stats.json` next to them.
 - **Global delay** — −2000…+2000 ms timing offset for karaoke.
 - **Per-track offset** — saved individually for the current track.
 - **Karaoke font size** — 32–64 px.
+- **Lyrics width** — 480–1600 px.
 - **Alignment** — left, center or right.
 - **Transparency** — overall lyrics opacity.
 - **Compact synced mode** — lines before/after the active line plus optional

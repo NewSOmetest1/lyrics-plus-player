@@ -28,6 +28,8 @@ export interface ClientSettings {
   lyricsOffset: number;
   /** Active-line font size in px. */
   lyricsSize: number;
+  /** Maximum lyrics column width in px. */
+  lyricsWidth: number;
   lyricsAlign: LyricsAlign;
   /** Overall opacity of the lyrics text, 0.35 – 1. */
   lyricsOpacity: number;
@@ -71,6 +73,7 @@ export const DEFAULT_DOWNLOADER_MUSIC_DIR = "~/StreamripDownloads";
 export const DEFAULT_SETTINGS: ClientSettings = {
   lyricsOffset: 0,
   lyricsSize: 36,
+  lyricsWidth: 1100,
   lyricsAlign: "center",
   lyricsOpacity: 1,
   lyricsAnimated: true,
@@ -107,6 +110,7 @@ export const DEFAULT_SETTINGS: ClientSettings = {
 export const SETTINGS_LIMITS = {
   lyricsOffset: { min: -2000, max: 2000, step: 10 },
   lyricsSize: { min: 32, max: 64, step: 1 },
+  lyricsWidth: { min: 480, max: 1600, step: 20 },
   lyricsOpacity: { min: 0.35, max: 1, step: 0.05 },
   uiGlow: { min: 0, max: 1, step: 0.05 },
   compactBefore: { min: 1, max: 5, step: 1 },
@@ -117,6 +121,7 @@ export const SETTINGS_LIMITS = {
 const KEYS: Record<Exclude<keyof ClientSettings, "providers" | "syncModes">, string> = {
   lyricsOffset: "lyrics_offset",
   lyricsSize: "lyrics_size",
+  lyricsWidth: "lyrics_width",
   lyricsAlign: "lyrics_align",
   lyricsOpacity: "lyrics_opacity",
   lyricsAnimated: "lyrics_animated",
@@ -242,6 +247,12 @@ function buildPatch(patch: Partial<ClientSettings>): Partial<ClientSettings> {
       SETTINGS_LIMITS.lyricsSize.min,
       SETTINGS_LIMITS.lyricsSize.max,
     );
+  if (patch.lyricsWidth !== undefined)
+    next.lyricsWidth = clamp(
+      Math.round(patch.lyricsWidth),
+      SETTINGS_LIMITS.lyricsWidth.min,
+      SETTINGS_LIMITS.lyricsWidth.max,
+    );
   if (patch.lyricsOpacity !== undefined)
     next.lyricsOpacity = clamp(
       patch.lyricsOpacity,
@@ -307,6 +318,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         Math.round(parseNumber(raw.lyricsSize, DEFAULT_SETTINGS.lyricsSize)),
         SETTINGS_LIMITS.lyricsSize.min,
         SETTINGS_LIMITS.lyricsSize.max,
+      ),
+      lyricsWidth: clamp(
+        Math.round(parseNumber(raw.lyricsWidth, DEFAULT_SETTINGS.lyricsWidth)),
+        SETTINGS_LIMITS.lyricsWidth.min,
+        SETTINGS_LIMITS.lyricsWidth.max,
       ),
       lyricsAlign:
         raw.lyricsAlign === "left" || raw.lyricsAlign === "right"

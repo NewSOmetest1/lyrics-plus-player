@@ -42,6 +42,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
 
   const align = useSettingsStore((state) => state.lyricsAlign);
   const fontSize = useSettingsStore((state) => state.lyricsSize);
+  const lyricsWidth = useSettingsStore((state) => state.lyricsWidth);
   const opacity = useSettingsStore((state) => state.lyricsOpacity);
   const animated = useSettingsStore((state) => state.lyricsAnimated);
   const globalDelay = useSettingsStore((state) => state.lyricsOffset);
@@ -433,7 +434,10 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
             "linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%)",
         }}
       >
-        <div className="mx-auto max-w-[720px] py-10">
+        <div
+          className="mx-auto w-full py-10"
+          style={{ maxWidth: `${lyricsWidth}px` }}
+        >
           {lines.map((line, index) => (
             <motion.p
               key={`${line.text}-${index}`}
@@ -482,8 +486,12 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
         }}
       >
         <div
-          className="mx-auto flex w-[90%] max-w-[1100px] flex-col gap-[28px] px-4 sm:px-8"
-          style={{ paddingTop: size.height / 2, paddingBottom: size.height / 2 }}
+          className="mx-auto flex w-full flex-col gap-[28px] px-4 sm:px-8"
+          style={{
+            maxWidth: `${lyricsWidth}px`,
+            paddingTop: size.height / 2,
+            paddingBottom: size.height / 2,
+          }}
         >
           {visibleRows.map((row) => {
             if (row.kind === "intermission") {

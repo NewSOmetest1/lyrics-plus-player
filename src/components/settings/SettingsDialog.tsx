@@ -791,7 +791,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                   <Section
                     icon={<TextCursorInput className="h-3.5 w-3.5" />}
                     title="Lyrics timing"
-                    description="Global delay and karaoke font"
+                    description="Global delay, font size and column width"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div>
@@ -866,6 +866,16 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       step={SETTINGS_LIMITS.lyricsSize.step}
                       format={(value) => `${value} px`}
                       onChange={(value) => update({ lyricsSize: value })}
+                    />
+
+                    <SliderRow
+                      label="Lyrics width"
+                      value={settings.lyricsWidth}
+                      min={SETTINGS_LIMITS.lyricsWidth.min}
+                      max={SETTINGS_LIMITS.lyricsWidth.max}
+                      step={SETTINGS_LIMITS.lyricsWidth.step}
+                      format={(value) => `${value} px`}
+                      onChange={(value) => update({ lyricsWidth: value })}
                     />
 
                     <div className="flex items-center justify-between gap-3">
