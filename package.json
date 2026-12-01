@@ -45,6 +45,7 @@
   "build": {
     "appId": "app.lyricsplus.player",
     "productName": "Lyrics+",
+    "artifactName": "LyricsPlus-${version}-${arch}.${ext}",
     "asar": true,
     "directories": {
       "output": "release"
@@ -52,7 +53,22 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "package.json"
+      "package.json",
+      "!**/*.map",
+      "!**/.env",
+      "!**/.env.*",
+      "!**/*.{pem,key,p12,pfx}",
+      "!**/cookies*",
+      "!**/*.log",
+      "!**/*.sqlite",
+      "!**/*.db",
+      "!**/library.json",
+      "!**/settings.json",
+      "!**/stats.json",
+      "!**/track-delays.json",
+      "!**/spotify-liked.json",
+      "!**/followed-artists.json",
+      "!**/.config/**"
     ],
     "linux": {
       "target": [

@@ -88,12 +88,15 @@ badge and the app uses a demo library. No audio is produced in the browser.
 ### Production build
 
 ```bash
-npm run build        # typecheck + Vite + electron-builder
+npm run build        # typecheck + Vite + sanitized AppImage
 npm run build:app    # typecheck + Vite only
-npm run dist         # electron-builder (AppImage + deb)
+npm run dist         # package the current dist/ into an AppImage
 ```
 
-Bundles are written under `release/`.
+Bundles are written under `release/` as
+`LyricsPlus-<version>-<arch>.AppImage`. The AppImage contains only `dist/`,
+`dist-electron/`, `package.json` and production dependencies; source maps,
+local settings, cookies, tokens, logs and library files are excluded.
 
 ## Using the app
 

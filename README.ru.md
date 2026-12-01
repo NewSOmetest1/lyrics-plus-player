@@ -92,12 +92,15 @@ npm run dev
 ### Продакшен-сборка
 
 ```bash
-npm run build        # typecheck + Vite + electron-builder
-npm run build:app    # typecheck + Vite only
-npm run dist         # electron-builder (AppImage + deb)
+npm run build        # typecheck + Vite + очищенный AppImage
+npm run build:app    # typecheck + Vite без упаковки
+npm run dist         # упаковать текущий dist/ в AppImage
 ```
 
-Сборки складываются в `release/`.
+Сборки складываются в `release/` как
+`LyricsPlus-<version>-<arch>.AppImage`. В AppImage попадают только `dist/`,
+`dist-electron/`, `package.json` и production-зависимости; source maps,
+локальные настройки, cookies, токены, логи и файлы библиотеки исключены.
 
 ## Как пользоваться
 
