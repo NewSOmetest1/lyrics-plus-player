@@ -91,13 +91,17 @@ function parseProviders(store: LibraryStore): ProviderSetting[] {
 
 function syncedTagToLrc(syncText: Array<{ text: string; timestamp?: number }>): string | null {
   const lines = syncText
-    .filter((line) => line.text.trim().length > 0)
+    .filter(
+      (line) =>
+        line.text.trim().length > 0 || typeof line.timestamp === "number",
+    )
     .map((line) => {
       const ms = Math.max(0, line.timestamp ?? 0);
       const minutes = Math.floor(ms / 60_000);
       const seconds = Math.floor((ms % 60_000) / 1000);
       const centis = Math.floor((ms % 1000) / 10);
-      return `[${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(centis).padStart(2, "0")}] ${line.text.trim()}`;
+      const text = line.text.trim();
+      return `[${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(centis).padStart(2, "0")}]${text ? ` ${text}` : ""}`;
     });
   return lines.length > 0 ? lines.join("\n") : null;
 }
@@ -385,10 +389,12 @@ function spotifyToLrc(lines: SpotifyColorLine[]): string | null {
       if (syllableLrc) return syllableLrc;
 
       const text = (line.words ?? "").trim();
-      if (!text) return null;
-      const ms = Number(line.startTimeMs ?? 0);
+      const ms = Number(line.startTimeMs ?? Number.NaN);
+      // Keep timestamped empty lines: Spotify uses them as explicit
+      // instrumental markers, and the player turns them into pause dots.
+      if (!text && !Number.isFinite(ms)) return null;
       const safe = Number.isFinite(ms) ? Math.max(0, ms) : 0;
-      return `[${formatLrcTime(safe / 1000)}] ${text}`;
+      return `[${formatLrcTime(safe / 1000)}]${text ? ` ${text}` : ""}`;
     })
     .filter((line): line is string => Boolean(line));
   return converted.length > 0 ? converted.join("\n") : null;
@@ -884,7 +890,13 @@ function musixmatchRichsyncToLrc(raw: string): string | null {
     for (const line of parsed) {
       const start = Number(line.ts ?? 0);
       const words = (line.l ?? []).filter((word) => word && typeof word.c === "string");
-      if (words.length === 0) continue;
+      if (words.length === 0) {
+        // Keep instrumental richsync lines as explicit pause markers.
+        if (Number.isFinite(start) && start >= 0) {
+          lines.push(`[${formatLrcTime(start)}]`);
+        }
+        continue;
+      }
       const tags = words
         .map((word) => {
           const absolute = start + Number(word.o ?? 0);

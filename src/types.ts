@@ -233,11 +233,11 @@ export function isLikedPlaylist(
 export interface LyricWord {
   time: number;
   text: string;
-  /** Author-provided word length in ms. Missing values fall back to 400 ms. */
+  /** Author-provided word length in ms. Missing values fall back to 600 ms. */
   duration?: number;
   /**
    * True for word timings distributed by the player from line timestamps.
-   * Those span the whole line-to-line gap, so they cannot mark where vocals end.
+   * They are display-only and cannot mark where the vocals actually end.
    */
   estimated?: boolean;
 }

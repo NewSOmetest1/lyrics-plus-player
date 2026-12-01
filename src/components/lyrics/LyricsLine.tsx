@@ -9,6 +9,7 @@ import {
 import { motion, useReducedMotion } from "framer-motion";
 import type { LyricLine, LyricWord, LyricsMode } from "@/types";
 import type { LyricsAlign } from "@/store/settingsStore";
+import { lineEndTime } from "@/lib/intermissions";
 import { cn } from "@/lib/cn";
 
 const EASE = [0.2, 0, 0, 1] as const;
@@ -198,8 +199,10 @@ function wordEndMs(line: LyricLine, words: LyricWord[], index: number): number {
   const next = words[index + 1];
   const nextStart =
     next && next.time > word.time ? next.time : Number.POSITIVE_INFINITY;
+  // The last word must stop at the same boundary that releases the pause dots.
+  const canonicalEnd = lineEndTime(line);
   const lineEnd =
-    line.endTime > word.time ? line.endTime : Number.POSITIVE_INFINITY;
+    canonicalEnd > word.time ? canonicalEnd : Number.POSITIVE_INFINITY;
   const end = Math.min(
     explicit,
     nextStart,

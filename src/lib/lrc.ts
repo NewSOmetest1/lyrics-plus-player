@@ -1,4 +1,12 @@
 import type { LyricLine, LyricWord } from "@/types";
+import {
+  INTERMISSION_GAP_MS,
+  INTERMISSION_SILENCE_MS,
+  PSEUDO_WORD_TAIL_MS,
+  isExplicitInstrumentalLine,
+  isTimedWord,
+  lineEndTime,
+} from "@/lib/intermissions";
 
 const TIME_TAG = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 const WORD_TAG = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>/g;
@@ -63,42 +71,64 @@ export function parseLrc(content: string): LyricLine[] {
     return { ...line, endTime: Math.max(endTime, line.time + 500) };
   });
 
-  return timed
-    .filter((line) => line.text.length > 0)
-    .map((line) => {
-      const { words, text } = parseWords(line.text, line.time, line.endTime);
-      return {
-        time: line.time,
-        endTime: line.endTime,
-        text,
-        words,
-      };
-    });
+  return timed.map((line) => {
+    const { words, text } = parseWords(line.text, line.time, line.endTime);
+    return {
+      time: line.time,
+      endTime: line.endTime,
+      text,
+      words,
+    };
+  });
 }
 
 /**
  * Guarantee word timings for every synced line. Plain LRC and Spotify
  * LINE_SYNCED carry only line timestamps, so the line duration is distributed
  * across its words by character weight. This powers pseudo-karaoke everywhere.
+ *
+ * When the line is followed by an intermission, every artificial word must fit
+ * before the pause starts. Otherwise the last word would still be sweeping
+ * white while the dots already replaced the line.
  */
 export function ensureWordTimings(lines: LyricLine[]): LyricLine[] {
   return lines.map((line, index) => {
-    if (line.words.length > 0 || line.text.trim().length === 0) return line;
+    if (isExplicitInstrumentalLine(line) || line.words.some(isTimedWord)) {
+      return line;
+    }
 
     const next = lines
       .slice(index + 1)
       .find((candidate) => candidate.time > line.time);
-    const endTime =
+
+    let wordEnd =
       line.endTime > line.time
         ? line.endTime
         : next
           ? next.time
           : line.time + 3_500;
+    let animationEnd = Math.max(wordEnd, line.time + 500);
+
+    if (next) {
+      if (isExplicitInstrumentalLine(next)) {
+        // The marker owns the pause; keep the last word clear of its start.
+        wordEnd = next.time - PSEUDO_WORD_TAIL_MS;
+        animationEnd = Math.max(next.time, line.time + 1);
+      } else if (next.time - line.time >= INTERMISSION_GAP_MS) {
+        const vocalEnd = lineEndTime(line, next.time);
+        if (next.time - vocalEnd >= INTERMISSION_SILENCE_MS) {
+          wordEnd = vocalEnd - PSEUDO_WORD_TAIL_MS;
+          // The line's own motion boundary is the vocal end, so the final word
+          // cannot keep glowing after the dots take over.
+          animationEnd = vocalEnd;
+        }
+      }
+    }
 
     return {
       ...line,
-      endTime: Math.max(endTime, line.time + 500),
-      words: estimateWords(line.text, line.time, endTime),
+      endTime: Math.max(animationEnd, line.time + 1),
+      words: estimateWords(line.text, line.time, Math.max(wordEnd, line.time + 1)),
     };
   });
 }
@@ -173,7 +203,9 @@ function estimateWords(text: string, start: number, end: number): LyricWord[] {
   }
 
   const totalWeight = tokens.reduce((sum, token) => sum + token.length, 0);
-  const duration = Math.max(end - start, 700);
+  // Words must stay inside the caller's interval. The tail of the last word
+  // is owned by the line animation, not by an extra fixed padding.
+  const duration = Math.max(end - start, 1);
   let elapsed = 0;
 
   return tokens.map((token) => {
