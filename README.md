@@ -88,15 +88,19 @@ badge and the app uses a demo library. No audio is produced in the browser.
 ### Production build
 
 ```bash
-npm run build        # typecheck + Vite + sanitized AppImage
+npm run build        # typecheck + Vite + AppImage
 npm run build:app    # typecheck + Vite only
 npm run dist         # package the current dist/ into an AppImage
 ```
 
 Bundles are written under `release/` as
-`LyricsPlus-<version>-<arch>.AppImage`. The AppImage contains only `dist/`,
-`dist-electron/`, `package.json` and production dependencies; source maps,
-local settings, cookies, tokens, logs and library files are excluded.
+`LyricsPlus-<version>-<arch>.AppImage`.
+
+### Releases
+
+Published builds are available on the
+[GitHub Releases](https://github.com/NewSOmetest1/lyrics-plus-player/releases/latest)
+page.
 
 ## Using the app
 

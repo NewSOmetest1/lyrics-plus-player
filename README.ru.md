@@ -92,15 +92,18 @@ npm run dev
 ### Продакшен-сборка
 
 ```bash
-npm run build        # typecheck + Vite + очищенный AppImage
+npm run build        # typecheck + Vite + AppImage
 npm run build:app    # typecheck + Vite без упаковки
 npm run dist         # упаковать текущий dist/ в AppImage
 ```
 
 Сборки складываются в `release/` как
-`LyricsPlus-<version>-<arch>.AppImage`. В AppImage попадают только `dist/`,
-`dist-electron/`, `package.json` и production-зависимости; source maps,
-локальные настройки, cookies, токены, логи и файлы библиотеки исключены.
+`LyricsPlus-<version>-<arch>.AppImage`.
+
+### Релизы
+
+Опубликованные сборки доступны на странице
+[GitHub Releases](https://github.com/NewSOmetest1/lyrics-plus-player/releases/latest).
 
 ## Как пользоваться
 
