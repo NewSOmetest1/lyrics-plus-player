@@ -136,7 +136,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
 
   useEffect(() => {
     const openSearch = () => {
-      if (mode === "unsynced" || displayLines.length === 0) return;
+      if (displayLines.length === 0) return;
       setSearchOpen(true);
       requestAnimationFrame(() => {
         searchInputRef.current?.focus();
@@ -145,19 +145,56 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     };
     window.addEventListener("lyricsplus:lyrics-search", openSearch);
     return () => window.removeEventListener("lyricsplus:lyrics-search", openSearch);
-  }, [displayLines.length, mode]);
+  }, [displayLines.length]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setQuery("");
   }, []);
 
+  const revealUnsyncedLine = useCallback(
+    (index: number, behavior: ScrollBehavior) => {
+      requestAnimationFrame(() => {
+        const container = containerRef.current;
+        const element = unsyncedRefs.current[index];
+        if (!container || !element) return;
+        const containerRect = container.getBoundingClientRect();
+        const rect = element.getBoundingClientRect();
+        const top =
+          container.scrollTop +
+          rect.top -
+          containerRect.top -
+          container.clientHeight / 2 +
+          rect.height / 2;
+        container.scrollTo({ top: Math.max(0, top), behavior });
+      });
+    },
+    [],
+  );
+
+  const focusUnsyncedLine = useCallback(
+    (index: number, token = Date.now()) => {
+      setFocusedLine({ index, token });
+      if (focusTimer.current !== null) window.clearTimeout(focusTimer.current);
+      focusTimer.current = window.setTimeout(() => {
+        setFocusedLine(null);
+        focusTimer.current = null;
+      }, 2_600);
+      revealUnsyncedLine(index, "smooth");
+    },
+    [revealUnsyncedLine],
+  );
+
   const jumpToSearchResult = useCallback(
-    (line: LyricLine) => {
-      seek(line.time);
+    (line: LyricLine, index: number) => {
+      if (mode === "unsynced") {
+        focusUnsyncedLine(index);
+      } else {
+        seek(line.time);
+      }
       closeSearch();
     },
-    [closeSearch, seek],
+    [closeSearch, focusUnsyncedLine, mode, seek],
   );
 
   /**
@@ -230,26 +267,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     }
 
     if (mode === "unsynced") {
-      setFocusedLine({ index, token: lyricsFocus.token });
-      if (focusTimer.current !== null) window.clearTimeout(focusTimer.current);
-      focusTimer.current = window.setTimeout(() => {
-        setFocusedLine(null);
-        focusTimer.current = null;
-      }, 2_600);
-      requestAnimationFrame(() => {
-        const container = containerRef.current;
-        const element = unsyncedRefs.current[index];
-        if (!container || !element) return;
-        const containerRect = container.getBoundingClientRect();
-        const rect = element.getBoundingClientRect();
-        const top =
-          container.scrollTop +
-          rect.top -
-          containerRect.top -
-          container.clientHeight / 2 +
-          rect.height / 2;
-        container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-      });
+      focusUnsyncedLine(index, lyricsFocus.token);
     } else {
       const line = displayLines[index];
       // playTrack already started at the exact search timestamp. Seeking to it
@@ -265,6 +283,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     clearLyricsFocus,
     currentTrack,
     displayLines,
+    focusUnsyncedLine,
     lyricsFocus,
     mode,
     seek,
@@ -420,53 +439,162 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     "--lyrics-size-scale": String(fontSize / 36),
   } as CSSProperties;
 
+  const searchOverlay = searchOpen ? (
+    <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center px-4">
+      <div className="glass pointer-events-auto w-full max-w-[440px] overflow-hidden rounded-2xl border border-white/10 shadow-2xl">
+        <div className="flex items-center gap-2 px-3 py-2">
+          <Search className="h-3.5 w-3.5 shrink-0 text-white/35" />
+          <input
+            ref={searchInputRef}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                closeSearch();
+                return;
+              }
+              if (event.key === "Enter") {
+                event.preventDefault();
+                const result = searchResults[selectedResult] ?? searchResults[0];
+                if (result) jumpToSearchResult(result.line, result.index);
+                return;
+              }
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setSelectedResult((current) =>
+                  searchResults.length === 0
+                    ? 0
+                    : (current + 1) % searchResults.length,
+                );
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setSelectedResult((current) =>
+                  searchResults.length === 0
+                    ? 0
+                    : (current - 1 + searchResults.length) % searchResults.length,
+                );
+              }
+            }}
+            placeholder="Search lyrics…"
+            aria-label="Search lyrics"
+            spellCheck={false}
+            autoComplete="off"
+            className="h-7 min-w-0 flex-1 bg-transparent text-[12.5px] text-white outline-none placeholder:text-white/25"
+          />
+          {query.trim() && (
+            <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[9.5px] font-semibold tabular-nums text-white/40">
+              {searchResults.length}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={closeSearch}
+            aria-label="Close lyrics search"
+            className="shrink-0 rounded-md p-1 text-white/30 transition hover:bg-white/[0.06] hover:text-white/75"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {query.trim() ? (
+          <div className="max-h-[min(42vh,320px)] overflow-y-auto border-t border-white/[0.06] p-1.5">
+            {searchResults.length > 0 ? (
+              searchResults.slice(0, 40).map(({ line, index }, resultIndex) => (
+                <button
+                  key={`${line.time}-${index}`}
+                  type="button"
+                  onMouseEnter={() => setSelectedResult(resultIndex)}
+                  onClick={() => jumpToSearchResult(line, index)}
+                  className={cn(
+                    "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition",
+                    resultIndex === selectedResult
+                      ? "bg-white/[0.09]"
+                      : "hover:bg-white/[0.05]",
+                  )}
+                >
+                  {mode !== "unsynced" && (
+                    <span className="mt-px shrink-0 rounded bg-white/[0.06] px-1 py-0.5 text-[9px] font-semibold tabular-nums text-white/35">
+                      {formatTime(line.time)}
+                    </span>
+                  )}
+                  <span className="line-clamp-2 min-w-0 flex-1 text-[11.5px] leading-snug text-white/70">
+                    {line.text}
+                  </span>
+                  {resultIndex === selectedResult && (
+                    <CornerDownLeft className="mt-0.5 h-3 w-3 shrink-0 text-white/25" />
+                  )}
+                </button>
+              ))
+            ) : (
+              <p className="px-2 py-4 text-center text-[11px] text-white/30">
+                No matching lines in this song.
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="border-t border-white/[0.06] px-3 py-2 text-[10px] text-white/25">
+            Type a word or phrase. Enter jumps to the first match.
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
+
   if (mode === "unsynced") {
     return (
-      <div
-        ref={containerRef}
-        className="lyrics-size-context h-full overflow-y-auto px-8 sm:px-12"
-        style={{
-          ...themeVars,
-          opacity,
-          maskImage:
-            "linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%)",
-          WebkitMaskImage:
-            "linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%)",
-        }}
-      >
+      <div className="relative h-full">
         <div
-          className="mx-auto w-full py-10"
-          style={{ maxWidth: `${lyricsWidth}px` }}
+          ref={containerRef}
+          className="lyrics-size-context h-full overflow-y-auto px-8 sm:px-12"
+          style={{
+            ...themeVars,
+            opacity,
+            maskImage:
+              "linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%)",
+            WebkitMaskImage:
+              "linear-gradient(to bottom, transparent 0%, black 15%, black 85%, transparent 100%)",
+          }}
         >
-          {lines.map((line, index) => (
-            <motion.p
-              key={`${line.text}-${index}`}
-              ref={(element) => {
-                unsyncedRefs.current[index] = element;
-              }}
-              initial={animated ? { opacity: 0, y: 10 } : false}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{
-                duration: 0.4,
-                delay: animated ? Math.min(index * 0.02, 0.4) : 0,
-                ease: EASE,
-              }}
-              className={cn(
-                "lyrics-unsynced-line -mx-3 rounded-xl px-3 py-2 font-lyrics font-medium leading-relaxed transition-colors duration-500",
-                focusedLine?.index === index &&
-                  "bg-accent/[0.08] ring-1 ring-inset ring-accent/20",
-              )}
-              style={{ textAlign }}
-            >
-              {line.text}
-            </motion.p>
-          ))}
-          {lines.length === 0 && (
-            <p className="py-20 text-center text-[13px] text-white/30">
-              No unsynced lyrics available.
-            </p>
-          )}
+          <div
+            className="mx-auto w-full py-10"
+            style={{ maxWidth: `${lyricsWidth}px` }}
+          >
+            {lines.map((line, index) => (
+              <motion.p
+                key={`${line.text}-${index}`}
+                ref={(element) => {
+                  unsyncedRefs.current[index] = element;
+                }}
+                initial={animated ? { opacity: 0, y: 10 } : false}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: 0.4,
+                  delay: animated ? Math.min(index * 0.02, 0.4) : 0,
+                  ease: EASE,
+                }}
+                className={cn(
+                  "lyrics-unsynced-line -mx-3 rounded-xl px-3 py-2 font-lyrics font-medium leading-relaxed transition-colors duration-500",
+                  focusedLine?.index === index &&
+                    "bg-accent/[0.08] ring-1 ring-inset ring-accent/20",
+                )}
+                style={{ textAlign }}
+              >
+                {line.text}
+              </motion.p>
+            ))}
+            {lines.length === 0 && (
+              <p className="py-20 text-center text-[13px] text-white/30">
+                No unsynced lyrics available.
+              </p>
+            )}
+          </div>
         </div>
+
+        {searchOverlay}
       </div>
     );
   }
@@ -541,108 +669,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
         </div>
       </div>
 
-      {searchOpen && (
-        <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center px-4">
-          <div className="glass pointer-events-auto w-full max-w-[440px] overflow-hidden rounded-2xl border border-white/10 shadow-2xl">
-            <div className="flex items-center gap-2 px-3 py-2">
-              <Search className="h-3.5 w-3.5 shrink-0 text-white/35" />
-              <input
-                ref={searchInputRef}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    closeSearch();
-                    return;
-                  }
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    const result = searchResults[selectedResult] ?? searchResults[0];
-                    if (result) jumpToSearchResult(result.line);
-                    return;
-                  }
-                  if (event.key === "ArrowDown") {
-                    event.preventDefault();
-                    setSelectedResult((current) =>
-                      searchResults.length === 0
-                        ? 0
-                        : (current + 1) % searchResults.length,
-                    );
-                    return;
-                  }
-                  if (event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setSelectedResult((current) =>
-                      searchResults.length === 0
-                        ? 0
-                        : (current - 1 + searchResults.length) % searchResults.length,
-                    );
-                  }
-                }}
-                placeholder="Search lyrics…"
-                aria-label="Search lyrics"
-                spellCheck={false}
-                autoComplete="off"
-                className="h-7 min-w-0 flex-1 bg-transparent text-[12.5px] text-white outline-none placeholder:text-white/25"
-              />
-              {query.trim() && (
-                <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[9.5px] font-semibold tabular-nums text-white/40">
-                  {searchResults.length}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={closeSearch}
-                aria-label="Close lyrics search"
-                className="shrink-0 rounded-md p-1 text-white/30 transition hover:bg-white/[0.06] hover:text-white/75"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {query.trim() ? (
-              <div className="max-h-[min(42vh,320px)] overflow-y-auto border-t border-white/[0.06] p-1.5">
-                {searchResults.length > 0 ? (
-                  searchResults.slice(0, 40).map(({ line, index }, resultIndex) => (
-                    <button
-                      key={`${line.time}-${index}`}
-                      type="button"
-                      onMouseEnter={() => setSelectedResult(resultIndex)}
-                      onClick={() => jumpToSearchResult(line)}
-                      className={cn(
-                        "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition",
-                        resultIndex === selectedResult
-                          ? "bg-white/[0.09]"
-                          : "hover:bg-white/[0.05]",
-                      )}
-                    >
-                      <span className="mt-px shrink-0 rounded bg-white/[0.06] px-1 py-0.5 text-[9px] font-semibold tabular-nums text-white/35">
-                        {formatTime(line.time)}
-                      </span>
-                      <span className="line-clamp-2 min-w-0 flex-1 text-[11.5px] leading-snug text-white/70">
-                        {line.text}
-                      </span>
-                      {resultIndex === selectedResult && (
-                        <CornerDownLeft className="mt-0.5 h-3 w-3 shrink-0 text-white/25" />
-                      )}
-                    </button>
-                  ))
-                ) : (
-                  <p className="px-2 py-4 text-center text-[11px] text-white/30">
-                    No matching lines in this song.
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="border-t border-white/[0.06] px-3 py-2 text-[10px] text-white/25">
-                Type a word or phrase. Enter jumps to the first match.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {searchOverlay}
     </div>
   );
 }
