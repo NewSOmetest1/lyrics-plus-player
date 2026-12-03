@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { net } from "electron";
 import { Client } from "@xhayper/discord-rpc";
 
 export interface DiscordPresencePayload {
@@ -25,16 +26,11 @@ let sending = false;
 const COVER_CACHE_LIMIT = 64;
 const UPLOAD_CACHE_LIMIT = 128;
 const UPLOAD_RETRY_MS = 2 * 60_000;
-/** Uguu removes files after three hours; refresh the URL before that. */
-const TEMPORARY_COVER_TTL_MS = 2.75 * 60 * 60_000;
 const UPLOAD_TIMEOUT_MS = 20_000;
 const UPLOAD_CHECK_TIMEOUT_MS = 12_000;
 const remoteCoverCache = new Map<string, string | null>();
 const remoteCoverPending = new Map<string, Promise<string | null>>();
-const uploadedCoverCache = new Map<
-  string,
-  { url: string; expiresAt: number }
->();
+const uploadedCoverCache = new Map<string, string>();
 const uploadedCoverPending = new Map<string, Promise<string | null>>();
 const uploadRetryAt = new Map<string, number>();
 
@@ -121,7 +117,7 @@ async function searchItunes(
     const url =
       "https://itunes.apple.com/search?term=" +
       `${encodeURIComponent(term)}&media=music&entity=${entity}&limit=${limit}`;
-    const response = await fetch(url, {
+    const response = await net.fetch(url, {
       signal: AbortSignal.timeout(7000),
     });
     if (!response.ok) return [];
@@ -269,15 +265,9 @@ function decodedDataUrl(
   return { bytes, type: match[1].toLowerCase() };
 }
 
-interface UploadedCover {
-  url: string;
-  /** Epoch ms; 0 means the host keeps the file. */
-  expiresAt: number;
-}
-
 async function checkImageUrl(url: string): Promise<boolean> {
   try {
-    const response = await fetch(url, {
+    const response = await net.fetch(url, {
       signal: AbortSignal.timeout(UPLOAD_CHECK_TIMEOUT_MS),
       redirect: "follow",
     });
@@ -321,29 +311,12 @@ function uploadedUrlFrom(
   }
 }
 
-async function uploadToUguu(
-  image: { bytes: Buffer; type: string },
-  extension: string,
-): Promise<string | null> {
-  try {
-    const response = await fetch("https://uguu.se/upload.php", {
-      method: "POST",
-      body: coverForm(image, extension),
-      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
-    });
-    if (!response.ok) return null;
-    return uploadedUrlFrom(await response.json(), "uguu.se");
-  } catch {
-    return null;
-  }
-}
-
 async function uploadToPomf2(
   image: { bytes: Buffer; type: string },
   extension: string,
 ): Promise<string | null> {
   try {
-    const response = await fetch("https://pomf2.lain.la/upload.php", {
+    const response = await net.fetch("https://pomf2.lain.la/upload.php", {
       method: "POST",
       body: coverForm(image, extension),
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
@@ -368,7 +341,7 @@ async function uploadToCatbox(
   );
 
   try {
-    const response = await fetch("https://catbox.moe/user/api.php", {
+    const response = await net.fetch("https://catbox.moe/user/api.php", {
       method: "POST",
       body: form,
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
@@ -386,23 +359,18 @@ async function uploadToCatbox(
 }
 
 /**
- * Uguu is fast but removes files after three hours, so its URLs get a TTL.
- * Pomf2 keeps files and backs it up; Catbox is last because its responses
- * have been returning empty images.
+ * Pomf2 keeps files and is the most reliable host. Catbox is second because
+ * it occasionally answers 200 with a zero-byte body, which Discord renders as
+ * a broken image; checkImageUrl rejects those.
  */
 const UPLOAD_PROVIDERS: Array<{
-  temporary: boolean;
   upload: (
     image: { bytes: Buffer; type: string },
     extension: string,
   ) => Promise<string | null>;
-}> = [
-  { temporary: true, upload: uploadToUguu },
-  { temporary: false, upload: uploadToPomf2 },
-  { temporary: false, upload: uploadToCatbox },
-];
+}> = [{ upload: uploadToPomf2 }, { upload: uploadToCatbox }];
 
-async function uploadCover(dataUrl: string): Promise<UploadedCover | null> {
+async function uploadCover(dataUrl: string): Promise<string | null> {
   const image = decodedDataUrl(dataUrl);
   if (!image) return null;
   const extension =
@@ -418,29 +386,18 @@ async function uploadCover(dataUrl: string): Promise<UploadedCover | null> {
     // Catbox answered 200 with a zero-byte body, which Discord renders as a
     // broken-image placeholder. Only use a URL that actually serves an image.
     if (!(await checkImageUrl(url))) continue;
-    return {
-      url,
-      expiresAt: provider.temporary
-        ? Date.now() + TEMPORARY_COVER_TTL_MS
-        : 0,
-    };
+    return url;
   }
 
   return null;
 }
 
 function cachedUploadedCover(key: string): string | null {
-  const entry = uploadedCoverCache.get(key);
-  if (!entry) return null;
-  if (entry.expiresAt > 0 && entry.expiresAt <= Date.now()) {
-    uploadedCoverCache.delete(key);
-    return null;
-  }
-  return entry.url;
+  return uploadedCoverCache.get(key) ?? null;
 }
 
-function rememberUploadedCover(key: string, cover: UploadedCover): void {
-  uploadedCoverCache.set(key, cover);
+function rememberUploadedCover(key: string, url: string): void {
+  uploadedCoverCache.set(key, url);
   if (uploadedCoverCache.size <= UPLOAD_CACHE_LIMIT) return;
   const oldest = uploadedCoverCache.keys().next().value;
   if (oldest !== undefined) uploadedCoverCache.delete(oldest);
@@ -474,14 +431,14 @@ function requestUploadedCover(
   }
 
   const task = uploadCover(dataUrl)
-    .then((cover) => {
-      if (!cover) {
+    .then((url) => {
+      if (!url) {
         uploadRetryAt.set(key, Date.now() + UPLOAD_RETRY_MS);
         return null;
       }
       uploadRetryAt.delete(key);
-      rememberUploadedCover(key, cover);
-      return cover.url;
+      rememberUploadedCover(key, url);
+      return url;
     })
     .catch(() => null)
     .finally(() => {
