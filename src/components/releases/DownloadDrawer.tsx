@@ -17,8 +17,6 @@ const EASE = [0.2, 0, 0, 1] as const;
 
 const STAGE_LABEL: Record<DownloadStage, string> = {
   queued: "Waiting in queue",
-  flac: "FLAC only",
-  best: "Best available",
   mornye: "Lossless source",
   soulseek: "P2P source",
   deezer: "Deezer",
@@ -45,7 +43,7 @@ function isActive(task: DownloadTask): boolean {
 function statusLine(task: DownloadTask): string {
   switch (task.status) {
     case "queued":
-      return task.message || "Queued";
+      return "Queued";
     case "downloading":
       return STAGE_LABEL[task.stage];
     case "completed":

@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   promises as fs,
-  readFileSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -14,7 +13,6 @@ import { createInterface } from "node:readline";
 import { scanLibrary } from "./scanner";
 import type { LibraryStore } from "./store";
 import type {
-  DownloadMode,
   DownloadRequest,
   DownloadSnapshot,
   DownloadStage,
@@ -32,23 +30,8 @@ const SOULSEEK_PERCENT = /(\d+(?:\.\d+)?)\s*%/;
 const SOULSEEK_SPEED = /(\d+(?:\.\d+)?)\s*KiB\/s/i;
 const SOULSEEK_SIZE = /(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*MiB/i;
 
-// Every download button in the UI says FLAC, so the script must never accept
-// a lossy fallback. Mornye v5 added this flag; a script without it cannot
-// honour the button, and the batch fails loudly instead of saving an MP3.
-const FLAC_ONLY_FLAG = "--retry-non-flac";
-
-function scriptSupportsFlacOnly(scriptPath: string): boolean {
-  try {
-    return readFileSync(scriptPath, "utf8").includes(FLAC_ONLY_FLAG);
-  } catch {
-    return false;
-  }
-}
-
 const STAGE_PERCENT: Record<DownloadStage, number> = {
   queued: 0,
-  flac: 8,
-  best: 8,
   mornye: 12,
   soulseek: 24,
   deezer: 48,
@@ -108,7 +91,6 @@ interface DownloadManagerOptions {
 
 interface Batch {
   id: string;
-  mode: DownloadMode;
   tasks: DownloadTask[];
   links: string[];
   linksFile: string;
@@ -118,8 +100,6 @@ interface Batch {
   cancelled: boolean;
   finished: boolean;
   stdoutPaths: Map<string, string>;
-  /** Tasks the strict pass could not find in FLAC; re-run in best mode. */
-  fallbackIds: Set<string>;
 }
 
 function normalizeName(value: string): string {
@@ -226,7 +206,6 @@ export class DownloadManager {
     if (this.disposed) return this.getSnapshot();
     const batch: Batch = {
       id: randomUUID(),
-      mode: "flac",
       tasks: [],
       links: [],
       linksFile: "",
@@ -236,7 +215,6 @@ export class DownloadManager {
       cancelled: false,
       finished: false,
       stdoutPaths: new Map(),
-      fallbackIds: new Set(),
     };
     const seen = new Set<string>();
     for (const request of requests) {
@@ -244,13 +222,12 @@ export class DownloadManager {
       const trackId = safeText(request.trackId);
       if (!url || !trackId || seen.has(url)) continue;
       seen.add(url);
-      // A finished task must not block a later re-run: the first attempt may
-      // have landed on a lossy fallback, and a fresh click should try FLAC
-      // again. Only genuinely active work is deduplicated.
       const existing = [...this.tasks.values()].find(
         (task) =>
           task.trackId === trackId &&
-          (task.status === "queued" || task.status === "downloading"),
+          (task.status === "queued" ||
+            task.status === "downloading" ||
+            task.status === "completed"),
       );
       if (existing) continue;
 
@@ -263,7 +240,6 @@ export class DownloadManager {
         album: safeText(request.album),
         coverUrl: request.coverUrl ?? null,
         spotifyUrl: url,
-        mode: "flac",
         status: "queued",
         stage: "queued",
         source: null,
@@ -416,13 +392,6 @@ export class DownloadManager {
       );
       return;
     }
-    if (batch.mode === "flac" && !scriptSupportsFlacOnly(settings.scriptPath)) {
-      this.failBatch(
-        batch,
-        "Downloader script has no FLAC-only mode (--retry-non-flac). Update it in Settings → Downloader.",
-      );
-      return;
-    }
     const scriptDir = path.dirname(settings.scriptPath);
     mkdirSync(this.options.userDataDir, { recursive: true });
     const linksFile = path.join(
@@ -449,25 +418,19 @@ export class DownloadManager {
       ...process.env,
       RIP_FIX_COVERS: "true",
       PYTHONUNBUFFERED: "1",
-      // The strict pass just proved there is no FLAC. Do not spend another
-      // few minutes re-querying Mornye and Soulseek in the fallback pass.
-      ...(batch.mode === "best"
-        ? {
-            RIP_MORNYE_FALLBACK: "0",
-            RIP_SOULSEEK_FALLBACK: "0",
-          }
-        : {}),
     };
 
     let child: ReturnType<typeof spawn>;
     try {
-      const args = [settings.scriptPath, linksFile];
-      if (batch.mode === "flac") args.push(FLAC_ONLY_FLAG);
-      child = spawn(settings.pythonPath, args, {
-        cwd: scriptDir,
-        env,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      child = spawn(
+        settings.pythonPath,
+        [settings.scriptPath, linksFile],
+        {
+          cwd: scriptDir,
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
     } catch (error) {
       this.failBatch(
         batch,
@@ -525,8 +488,8 @@ export class DownloadManager {
         batch.tasks.find((item) => item.status === "queued");
       if (task) {
         task.status = "downloading";
-        task.stage = batch.mode === "best" ? "best" : "flac";
-        task.percent = Math.max(task.percent, STAGE_PERCENT[task.stage]);
+        task.stage = "queued";
+        task.percent = Math.max(task.percent, 1);
         task.startedAt = Date.now();
         task.message = null;
         batch.currentTaskId = task.id;
@@ -553,34 +516,6 @@ export class DownloadManager {
     }
     if (/Неожиданная ошибка/i.test(trimmed)) {
       this.failTask(current, "Downloader error: unexpected exception");
-      return;
-    }
-
-    // FLAC-first pass. The script exits 0 even when a track is skipped, so
-    // these markers are the only signal that the track needs the best-
-    // available fallback pass instead of being reported as downloaded.
-    if (/⛔\s*FLAC не найден\s*—\s*lossy не скачиваю/i.test(trimmed)) {
-      if (batch.mode === "flac") this.markFlacUnavailable(batch, current);
-      else this.failTask(current, "No FLAC found");
-      return;
-    }
-    if (/⛔\s*FLAC не найден\s*—\s*оставляю старый non-FLAC/i.test(trimmed)) {
-      if (batch.mode === "flac") this.markFlacUnavailable(batch, current);
-      else this.failTask(current, "No FLAC found");
-      return;
-    }
-    if (/🔁\s*\[(?:История|Диск)\].*—\s*ищу FLAC/i.test(trimmed)) {
-      this.setStage(current, "flac");
-      current.message = "Lossy copy found — searching FLAC";
-      return;
-    }
-    if (/♻️\s*Retry:.*не FLAC.*в корзину/i.test(trimmed)) {
-      this.setStage(current, "flac");
-      current.message = "Lossy source rejected — searching FLAC";
-      return;
-    }
-    if (/⬆️\s*Новый FLAC лучше старой non-FLAC/i.test(trimmed)) {
-      current.message = "Upgraded lossy copy to FLAC";
       return;
     }
 
@@ -668,64 +603,10 @@ export class DownloadManager {
   }
 
   private setStage(task: DownloadTask, stage: DownloadStage): void {
-    // Status text belongs to the current stage; without this a transient
-    // "searching FLAC" note would survive into the completed task.
-    if (task.stage !== stage) task.message = null;
     task.stage = stage;
     task.source = stageToSource(stage) ?? task.source;
     task.percent = Math.max(task.percent, STAGE_PERCENT[stage]);
     if (stage !== "soulseek") task.speed = null;
-  }
-
-  /**
-   * The strict pass found no FLAC. Keep the task alive and queue it for the
-   * normal cascade, which may still return a lossless file or the best lossy
-   * version the sources have.
-   */
-  private markFlacUnavailable(batch: Batch, task: DownloadTask): void {
-    batch.fallbackIds.add(task.id);
-    task.status = "queued";
-    task.stage = "best";
-    task.percent = STAGE_PERCENT.best;
-    task.source = null;
-    task.speed = null;
-    task.message = "No FLAC found — trying best available";
-    task.startedAt = null;
-    task.completedAt = null;
-  }
-
-  /** Re-run the selected tracks without the strict FLAC flag. */
-  private enqueueFallback(tasks: DownloadTask[]): void {
-    if (tasks.length === 0 || this.disposed) return;
-    const batch: Batch = {
-      id: randomUUID(),
-      mode: "best",
-      tasks: [],
-      links: [],
-      linksFile: "",
-      startedAt: Date.now(),
-      process: null,
-      currentTaskId: null,
-      cancelled: false,
-      finished: false,
-      stdoutPaths: new Map(),
-      fallbackIds: new Set(),
-    };
-    for (const task of tasks) {
-      task.mode = "best";
-      task.status = "queued";
-      task.stage = "best";
-      task.percent = STAGE_PERCENT.best;
-      task.source = null;
-      task.speed = null;
-      task.message = "No FLAC found — trying best available";
-      task.startedAt = null;
-      task.completedAt = null;
-      batch.tasks.push(task);
-      batch.links.push(task.spotifyUrl);
-      this.batchByTask.set(task.id, batch);
-    }
-    this.batches.push(batch);
   }
 
   private failTask(task: DownloadTask, message: string): void {
@@ -746,9 +627,6 @@ export class DownloadManager {
     task.percent = 100;
     task.completedAt = Date.now();
     task.speed = null;
-    if (batch.mode === "best" && !task.message) {
-      task.message = "Best available quality";
-    }
   }
 
   private failBatch(batch: Batch, message: string): void {
@@ -817,25 +695,6 @@ export class DownloadManager {
     if (batch.finished) return;
     batch.finished = true;
 
-    // Tasks the strict pass explicitly marked as "no FLAC" move to a second
-    // batch instead of ending as failed. A cancelled batch never falls back.
-    const fallbackTasks = batch.cancelled
-      ? []
-      : batch.tasks.filter(
-          (task) =>
-            batch.fallbackIds.has(task.id) && task.status === "queued",
-        );
-    if (fallbackTasks.length > 0) {
-      const fallbackIds = new Set(fallbackTasks.map((task) => task.id));
-      batch.tasks = batch.tasks.filter((task) => !fallbackIds.has(task.id));
-      if (batch.currentTaskId && fallbackIds.has(batch.currentTaskId)) {
-        batch.currentTaskId = null;
-      }
-      // Queue it before the library scan so cancelling a queued fallback task
-      // during the scan targets the fallback batch, not the finished one.
-      this.enqueueFallback(fallbackTasks);
-    }
-
     if (batch.cancelled) {
       for (const task of batch.tasks) {
         if (isActiveStatus(task.status)) {
@@ -857,9 +716,6 @@ export class DownloadManager {
             task.percent = 100;
             task.completedAt = Date.now();
             task.speed = null;
-            if (batch.mode === "best" && !task.message) {
-              task.message = "Best available quality";
-            }
           } else {
             task.status = "failed";
             task.stage = "done";
