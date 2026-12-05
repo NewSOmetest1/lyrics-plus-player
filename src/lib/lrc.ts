@@ -232,16 +232,34 @@ function parseWords(
   }
 
   if (matches.length > 0) {
-    const pieces: Array<{ time: number; text: string }> = [];
+    const pieces: Array<{ time: number; text: string; duration?: number }> = [];
     const prefix = rawText.slice(0, matches[0].index);
     if (prefix.trim()) {
-      pieces.push({ time: start, text: prefix });
+      const duration = matches[0].time - start;
+      pieces.push({
+        time: start,
+        text: prefix,
+        ...(duration > 0 ? { duration } : {}),
+      });
     }
     matches.forEach((tag, index) => {
       const next = matches[index + 1];
       const text = rawText.slice(tag.end, next ? next.index : rawText.length);
       if (text.length > 0) {
-        pieces.push({ time: tag.time, text });
+        // A trailing <end> tag with no text is an explicit word end, so the
+        // last syllable keeps its real sustain instead of the 600 ms fallback.
+        const rawDuration = (next ? next.time : end) - tag.time;
+        const duration =
+          rawDuration <= 0
+            ? undefined
+            : next
+              ? rawDuration
+              : Math.min(rawDuration, 1_600);
+        pieces.push({
+          time: tag.time,
+          text,
+          ...(duration !== undefined ? { duration } : {}),
+        });
       }
     });
 

@@ -200,6 +200,12 @@ export function buildLyricRows(
     if (hasRealWordTimings(line)) {
       const startMs = lineEndMs + WORD_VOCAL_PADDING_MS;
       if (startMs >= next.time) return;
+      // Word timings alone do not mean the singer stopped. Apple and Spotify
+      // put a timestamp on every line, so treating every small gap as a break
+      // inserts a spacer row between each pair of lines. Require the same
+      // clean silence as the line-level branch below.
+      if (next.time - line.time < INTERMISSION_GAP_MS) return;
+      if (next.time - startMs < INTERMISSION_SILENCE_MS) return;
       rows.push({
         kind: "intermission",
         key: `intermission-${lineIndex}`,
