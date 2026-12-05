@@ -35,9 +35,15 @@ export function formatSampleRate(hz: number | null): string | null {
   return `${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
 }
 
-export function formatBitrate(kbps: number | null): string | null {
-  if (!kbps) return null;
-  return `${kbps.toLocaleString("en-US")} kbps`;
+/**
+ * Bitrate reaches the UI in two shapes: the scanner stores bits per second,
+ * while demo fixtures use kbps. Normalize both so the chip always reads
+ * "961 kbps" instead of the old "960,610 kbps".
+ */
+export function formatBitrate(bitrate: number | null): string | null {
+  if (!bitrate || !Number.isFinite(bitrate) || bitrate <= 0) return null;
+  const kbps = bitrate > 10_000 ? bitrate / 1000 : bitrate;
+  return `${Math.round(kbps).toLocaleString("en-US")} kbps`;
 }
 
 export function formatBytes(bytes: number): string {

@@ -4,7 +4,7 @@ import { Heart, Sparkles } from "lucide-react";
 import { usePlayerStore } from "@/store/playerStore";
 import { useTrackMenuStore } from "@/store/contextMenuStore";
 import { cn } from "@/lib/cn";
-import { formatQuality, formatTime } from "@/lib/format";
+import { formatBitrate, formatQuality, formatTime } from "@/lib/format";
 import { CoverArt } from "@/components/ui/CoverArt";
 import { ArtistLinks } from "@/components/artists/ArtistLinks";
 import {
@@ -121,16 +121,16 @@ export function NowPlayingPanel() {
         </div>
 
         {track && (
-          <div className="mt-3 flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="format-badge format-badge--accent max-w-full truncate rounded-md border px-2 py-0.5 text-[9px] font-bold tracking-[0.1em]">
+          <div className="mt-3 flex min-w-0 flex-wrap items-center gap-1">
+            <span className="format-badge format-badge--accent max-w-full truncate rounded-md border px-1.5 py-0.5 text-[9px] font-bold tracking-[0.1em]">
               {streamFormatLabel(track)}
             </span>
-            <span className="format-badge max-w-full truncate rounded-md border px-2 py-0.5 text-[9.5px] font-medium">
+            <span className="format-badge max-w-full truncate rounded-md border px-1.5 py-0.5 text-[9px] font-medium">
               {track.isStream ? streamSourceLabel(track) : formatQuality(track)}
             </span>
             {track.bitrate && (
-              <span className="format-badge max-w-full truncate rounded-md border px-2 py-0.5 text-[9.5px] font-medium">
-                {track.bitrate.toLocaleString("en-US")} kbps
+              <span className="format-badge max-w-full truncate rounded-md border px-1.5 py-0.5 text-[9px] font-medium">
+                {formatBitrate(track.bitrate)}
               </span>
             )}
           </div>
