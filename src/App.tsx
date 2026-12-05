@@ -524,6 +524,14 @@ export default function App() {
         });
 
       for (const task of payload.completed) {
+        if (task.status === "duplicate") {
+          useToastStore.getState().push({
+            kind: "success",
+            title: `✓ Already in library: ${task.artist} - ${task.title}`,
+            description: task.message ?? task.source ?? undefined,
+          });
+          continue;
+        }
         const quality = task.mode === "best" ? "best available" : "FLAC";
         useToastStore.getState().push({
           kind: "success",
