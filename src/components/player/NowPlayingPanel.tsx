@@ -121,7 +121,7 @@ export function NowPlayingPanel() {
         </div>
 
         {track && (
-          <div className="mt-3 flex min-w-0 flex-wrap items-center gap-1">
+          <div className="mt-3 flex min-w-0 flex-wrap items-center justify-center gap-1">
             <span className="format-badge format-badge--accent max-w-full truncate rounded-md border px-1.5 py-0.5 text-[9px] font-bold tracking-[0.1em]">
               {streamFormatLabel(track)}
             </span>
