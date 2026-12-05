@@ -34,6 +34,8 @@ export interface ClientSettings {
   /** Overall opacity of the lyrics text, 0.35 – 1. */
   lyricsOpacity: number;
   lyricsAnimated: boolean;
+  /** Show pinyin / romaji / romanized Hangul under CJK lyrics. */
+  lyricsRomanization: boolean;
 
   compactMode: boolean;
   compactBefore: number;
@@ -77,6 +79,7 @@ export const DEFAULT_SETTINGS: ClientSettings = {
   lyricsAlign: "center",
   lyricsOpacity: 1,
   lyricsAnimated: true,
+  lyricsRomanization: true,
   compactMode: false,
   compactBefore: 2,
   compactAfter: 2,
@@ -125,6 +128,7 @@ const KEYS: Record<Exclude<keyof ClientSettings, "providers" | "syncModes">, str
   lyricsAlign: "lyrics_align",
   lyricsOpacity: "lyrics_opacity",
   lyricsAnimated: "lyrics_animated",
+  lyricsRomanization: "lyrics_romanization",
   compactMode: "lyrics_compact",
   compactBefore: "lyrics_compact_before",
   compactAfter: "lyrics_compact_after",
@@ -334,6 +338,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         SETTINGS_LIMITS.lyricsOpacity.max,
       ),
       lyricsAnimated: raw.lyricsAnimated !== "0",
+      lyricsRomanization: raw.lyricsRomanization !== "0",
       compactMode: raw.compactMode === "1",
       compactBefore: clamp(
         Math.round(parseNumber(raw.compactBefore, DEFAULT_SETTINGS.compactBefore)),

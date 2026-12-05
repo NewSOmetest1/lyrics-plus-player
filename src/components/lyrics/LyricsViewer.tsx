@@ -11,6 +11,7 @@ import { motion } from "framer-motion";
 import { CornerDownLeft, Search, X } from "lucide-react";
 import type { LyricsMode, LyricLine } from "@/types";
 import { activeLineIndex, ensureWordTimings } from "@/lib/lrc";
+import { hasRomanizableText, romanizeLines } from "@/lib/romanize";
 import {
   buildLyricRows,
   type LyricIntermissionRow,
@@ -45,6 +46,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
   const lyricsWidth = useSettingsStore((state) => state.lyricsWidth);
   const opacity = useSettingsStore((state) => state.lyricsOpacity);
   const animated = useSettingsStore((state) => state.lyricsAnimated);
+  const romanization = useSettingsStore((state) => state.lyricsRomanization);
   const globalDelay = useSettingsStore((state) => state.lyricsOffset);
   const trackDelay = useTrackDelayStore((state) =>
     currentTrack ? state.delays[currentTrack.path] ?? 0 : 0,
@@ -84,10 +86,32 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
 
   // Karaoke must never depend on the provider supplying word tags. If a line
   // has only a line timestamp, estimate its word timings at render time too.
-  const displayLines = useMemo(
+  const timedLines = useMemo(
     () => (mode === "karaoke" ? ensureWordTimings(lines) : lines),
     [lines, mode],
   );
+
+  // Romanization is asynchronous and optional: the first render keeps the
+  // original text, then the lazily imported library replaces it. Latin-only
+  // lyrics never load the conversion bundles.
+  const [romanizedLines, setRomanizedLines] = useState<LyricLine[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setRomanizedLines(null);
+    if (!romanization || !hasRomanizableText(timedLines)) return;
+    void romanizeLines(timedLines)
+      .then((result) => {
+        if (!cancelled) setRomanizedLines(result);
+      })
+      .catch(() => {
+        // Keep the original text if a romanizer fails to load.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [timedLines, romanization]);
+
+  const displayLines = romanizedLines ?? timedLines;
 
   const rows = useMemo(() => buildLyricRows(displayLines), [displayLines]);
 
@@ -131,7 +155,12 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     if (!searchOpen || !needle) return [] as Array<{ line: LyricLine; index: number }>;
     return displayLines
       .map((line, index) => ({ line, index }))
-      .filter((item) => item.line.text.toLowerCase().includes(needle));
+      .filter((item) => {
+        const haystack = item.line.romanizedText
+          ? `${item.line.text}\n${item.line.romanizedText}`
+          : item.line.text;
+        return haystack.toLowerCase().includes(needle);
+      });
   }, [displayLines, query, searchOpen]);
 
   useEffect(() => {
@@ -608,7 +637,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
             className="mx-auto w-full py-10"
             style={{ maxWidth: `${lyricsWidth}px` }}
           >
-            {lines.map((line, index) => (
+            {displayLines.map((line, index) => (
               <motion.p
                 key={`${line.text}-${index}`}
                 ref={(element) => {
@@ -628,10 +657,10 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
                 )}
                 style={{ textAlign }}
               >
-                {line.text}
+                {line.romanizedText ?? line.text}
               </motion.p>
             ))}
-            {lines.length === 0 && (
+            {displayLines.length === 0 && (
               <p className="py-20 text-center text-[13px] text-white/30">
                 No unsynced lyrics available.
               </p>

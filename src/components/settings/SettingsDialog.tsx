@@ -919,6 +919,13 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       onChange={(value) => update({ lyricsAnimated: value })}
                     />
 
+                    <Toggle
+                      label="Romanization"
+                      description="Show pinyin, romaji or romanized Hangul for CJK lyrics"
+                      checked={settings.lyricsRomanization}
+                      onChange={(value) => update({ lyricsRomanization: value })}
+                    />
+
                     <SliderRow
                       label="Transparency"
                       value={settings.lyricsOpacity}

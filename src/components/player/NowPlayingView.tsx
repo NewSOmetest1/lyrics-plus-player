@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import {
   Disc3,
   FileText,
+  Languages,
   Maximize2,
   Mic2,
   Minimize2,
@@ -12,7 +13,9 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { usePlayerStore } from "@/store/playerStore";
+import { useSettingsStore } from "@/store/settingsStore";
 import { formatSource } from "@/lib/format";
+import { hasRomanizableText } from "@/lib/romanize";
 import { LyricsTabs } from "@/components/lyrics/LyricsTabs";
 import { LyricsViewer } from "@/components/lyrics/LyricsViewer";
 import { LoadingDots } from "@/components/lyrics/LoadingDots";
@@ -54,10 +57,14 @@ export function NowPlayingView() {
   const status = usePlayerStore((state) => state.lyricsStatus);
   const synced = usePlayerStore((state) => state.lyricsSynced);
   const source = usePlayerStore((state) => state.lyricsSource);
+  const lyrics = usePlayerStore((state) => state.lyrics);
   const focusMode = usePlayerStore((state) => state.focusMode);
   const setLyricsMode = usePlayerStore((state) => state.setLyricsMode);
   const toggleFocus = usePlayerStore((state) => state.toggleFocus);
   const loadLyrics = usePlayerStore((state) => state.loadLyrics);
+  const romanization = useSettingsStore((state) => state.lyricsRomanization);
+  const updateSettings = useSettingsStore((state) => state.update);
+  const romanizable = status === "ready" && hasRomanizableText(lyrics);
 
   const effectiveMode = !synced && mode !== "unsynced" ? "unsynced" : mode;
 
@@ -83,6 +90,21 @@ export function NowPlayingView() {
               )}
               {track && <TrackDelayPill />}
             </>
+          )}
+          {romanizable && (
+            <IconButton
+              label={
+                romanization ? "Hide romanization" : "Show romanization"
+              }
+              size="sm"
+              variant={romanization ? "soft" : "ghost"}
+              active={romanization}
+              onClick={() =>
+                updateSettings({ lyricsRomanization: !romanization })
+              }
+            >
+              <Languages className="h-3.5 w-3.5" />
+            </IconButton>
           )}
           <IconButton
             label="Refresh lyrics"
