@@ -90,7 +90,7 @@
      file so they can win against the unlayered dark component rules. */
   --lyric-active-color: #ffffff;
   --lyric-inactive-color: #ffffff;
-  --lyric-inactive-opacity: 0.35;
+  --lyric-inactive-opacity: 0.44;
   --lyric-hover-color: rgba(255, 255, 255, 0.72);
   --lyric-unsynced-color: #ffffff;
   --lyric-unsynced-hover: rgba(255, 255, 255, 0.8);
@@ -525,6 +525,32 @@
   }
 
   /*
+   * Line-synced sweep. The active line gets one gradient front that travels
+   * left to right; LyricsLine writes --line-p (-20..100) and --line-g (0..1)
+   * from the same rAF pass that drives karaoke.
+   */
+  .lyrics-line[data-sweep="true"] {
+    background-image: linear-gradient(
+      90deg,
+      color-mix(in srgb, currentColor 88%, transparent) 0%,
+      color-mix(in srgb, currentColor 88%, transparent)
+        calc(var(--line-p, 100) * 1%),
+      color-mix(in srgb, currentColor 52%, transparent)
+        calc(var(--line-p, 100) * 1% + 12%),
+      color-mix(in srgb, currentColor 52%, transparent) 100%
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-shadow: 0 0 calc(4px + var(--line-g, 0) * 5px)
+      color-mix(
+        in srgb,
+        currentColor calc(var(--line-g, 0) * 26%),
+        transparent
+      );
+  }
+
+  /*
    * Per-word / per-letter motion. The active line's rAF pass writes these
    * custom properties; idle and sung lines keep the CSS defaults.
    */
@@ -577,6 +603,15 @@
         currentColor calc(var(--lyric-g, 0) * 35%),
         transparent
       );
+  }
+
+  /* Keep syllable joins tight when several chunks share one word box. */
+  .lyrics-motion-unit[data-part="start"] {
+    transform-origin: right center;
+  }
+
+  .lyrics-motion-unit[data-part="end"] {
+    transform-origin: left center;
   }
 
   /* Sustained syllables get the stronger glow of the reference. */
@@ -1487,7 +1522,7 @@ body.is-resizing * {
 html[data-lucid-light="true"] {
   --lyric-active-color: #141418;
   --lyric-inactive-color: #141418;
-  --lyric-inactive-opacity: 0.42;
+  --lyric-inactive-opacity: 0.48;
   --lyric-hover-color: rgba(20, 20, 24, 0.72);
   --lyric-unsynced-color: rgba(20, 20, 24, 0.78);
   --lyric-unsynced-hover: rgba(20, 20, 24, 0.92);

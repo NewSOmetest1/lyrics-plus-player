@@ -10,6 +10,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import type { LyricLine, LyricWord, LyricsMode } from "@/types";
 import type { LyricsAlign } from "@/store/settingsStore";
 import { lineEndTime } from "@/lib/intermissions";
+import { lineProgress } from "@/lib/lrc";
 import { cn } from "@/lib/cn";
 
 const EASE = [0.2, 0, 0, 1] as const;
@@ -164,6 +165,8 @@ interface MotionUnit {
   duration: number;
   /** Glow keeps running until the end of the word, not just the slice. */
   glowDuration: number;
+  /** Edge origin for syllables that share one word box. */
+  part?: "start" | "middle" | "end";
 }
 
 type MotionSegment =
@@ -174,6 +177,8 @@ interface MotionWord {
   start: number;
   end: number;
   emphasis: boolean;
+  /** Several syllable chunks share one word box and one calm envelope. */
+  grouped: boolean;
   /**
    * Edge whitespace is kept outside the word box. A space at the edge of an
    * inline-block is trimmed by the browser, which visually merges words.
@@ -212,82 +217,150 @@ function wordEndMs(line: LyricLine, words: LyricWord[], index: number): number {
   return Math.max(word.time + 120, Number.isFinite(end) ? end : word.time + 600);
 }
 
+function pushSpace(segments: MotionSegment[], text: string): void {
+  if (!text) return;
+  const last = segments[segments.length - 1];
+  if (last?.kind === "space") last.text += text;
+  else segments.push({ kind: "space", text });
+}
+
+/**
+ * Build one motion group per word. Providers that split a word into syllable
+ * chunks mark the continuations with `partOfWord`; those chunks share a word
+ * box, while each chunk still gets its own syllable envelope.
+ */
 function buildMotionWords(line: LyricLine): MotionWord[] {
   let refIndex = 0;
+  const words: MotionWord[] = [];
+  let group: Array<{ word: LyricWord; index: number }> = [];
 
-  return line.words.map((word, wordIndex) => {
-    const start = word.time;
-    const end = wordEndMs(line, line.words, wordIndex);
-    const graphemes = splitGraphemes(word.text);
+  const flush = () => {
+    if (group.length === 0) return;
+    const first = group[0];
+    const last = group[group.length - 1];
+    const start = first.word.time;
+    const end = wordEndMs(line, line.words, last.index);
+    const grouped = group.length > 1;
+    const groupText = group
+      .map((entry) => entry.word.romanized ?? entry.word.text)
+      .join("");
+    const graphemes = splitGraphemes(groupText);
     const visible = graphemes.filter((grapheme) => grapheme.trim().length > 0);
     const emphasis =
+      !grouped &&
       end - start >= EMPHASIS_MIN_MS &&
       visible.length > 0 &&
       visible.length <= EMPHASIS_MAX_UNITS &&
-      !COMPLEX_SCRIPT.test(word.text);
+      !COMPLEX_SCRIPT.test(groupText);
 
     const units: MotionUnit[] = [];
     const segments: MotionSegment[] = [];
-    const glyphs = graphemes.filter((grapheme) => grapheme.trim().length > 0);
-    const slice = glyphs.length > 0 ? 1 / glyphs.length : 1;
+    const duration = Math.max(end - start, 1);
 
     if (emphasis) {
       let pendingSpace = "";
+      const glyphs = graphemes.filter(
+        (grapheme) => grapheme.trim().length > 0,
+      );
+      const slice = glyphs.length > 0 ? 1 / glyphs.length : 1;
+
       for (const grapheme of graphemes) {
         if (grapheme.trim().length === 0) {
           pendingSpace += grapheme;
           continue;
         }
         if (pendingSpace) {
-          segments.push({ kind: "space", text: pendingSpace });
+          pushSpace(segments, pendingSpace);
           pendingSpace = "";
         }
-        const start = units.length * slice;
+        const unitStart = units.length * slice;
         const unit: MotionUnit = {
           refIndex: refIndex++,
           text: grapheme,
-          start,
+          start: unitStart,
           duration: slice,
-          glowDuration: 1 - start,
+          glowDuration: 1 - unitStart,
         };
         units.push(unit);
         segments.push({ kind: "unit", unit });
       }
-      if (pendingSpace) segments.push({ kind: "space", text: pendingSpace });
+      if (pendingSpace) pushSpace(segments, pendingSpace);
     } else {
-      for (const part of word.text.split(/(\s+)/)) {
-        if (!part) continue;
-        if (/^\s+$/.test(part)) {
-          segments.push({ kind: "space", text: part });
-          continue;
+      for (const entry of group) {
+        const text = entry.word.romanized ?? entry.word.text;
+        const leading = /^\s*/.exec(text)?.[0] ?? "";
+        const trailing = /\s*$/.exec(text)?.[0] ?? "";
+        const core = text.slice(leading.length, text.length - trailing.length);
+        pushSpace(segments, leading);
+        if (core) {
+          const tokenStart = entry.word.time;
+          const tokenEnd = wordEndMs(line, line.words, entry.index);
+          const unitStart = clamp01((tokenStart - start) / duration);
+          const unitDuration = Math.max(1, tokenEnd - tokenStart) / duration;
+          const boundedDuration = Math.min(
+            unitDuration,
+            Math.max(0.0001, 1 - unitStart),
+          );
+          const unit: MotionUnit = {
+            refIndex: refIndex++,
+            text: core,
+            start: unitStart,
+            duration: boundedDuration,
+            glowDuration: boundedDuration,
+          };
+          units.push(unit);
+          segments.push({ kind: "unit", unit });
         }
-        const unit: MotionUnit = {
-          refIndex: refIndex++,
-          text: part,
-          start: 0,
-          duration: 1,
-          glowDuration: 1,
-        };
-        units.push(unit);
-        segments.push({ kind: "unit", unit });
+        pushSpace(segments, trailing);
+      }
+      if (grouped) {
+        units.forEach((unit, index) => {
+          unit.part =
+            index === 0
+              ? "start"
+              : index === units.length - 1
+                ? "end"
+                : "middle";
+        });
       }
     }
 
     let leading = "";
     let trailing = "";
-    const first = segments[0];
-    if (first?.kind === "space") {
-      leading = first.text;
+    const firstSegment = segments[0];
+    if (firstSegment?.kind === "space") {
+      leading = firstSegment.text;
       segments.shift();
     }
-    const last = segments[segments.length - 1];
-    if (last?.kind === "space") {
-      trailing = last.text;
+    const lastSegment = segments[segments.length - 1];
+    if (lastSegment?.kind === "space") {
+      trailing = lastSegment.text;
       segments.pop();
     }
 
-    return { start, end, emphasis, leading, trailing, units, segments };
-  });
+    words.push({
+      start,
+      end,
+      emphasis,
+      grouped,
+      leading,
+      trailing,
+      units,
+      segments,
+    });
+    group = [];
+  };
+
+  for (let index = 0; index < line.words.length; index += 1) {
+    const word = line.words[index];
+    if (!word.partOfWord || group.length === 0) {
+      flush();
+    }
+    group.push({ word, index });
+  }
+  flush();
+
+  return words;
 }
 
 interface SpringValue {
@@ -459,9 +532,10 @@ function useLyricMotion({
         /*
          * The reference moves the syllable container and its letters
          * separately, so the two transforms compound. Recreate that here:
-         * the word gets the calm envelope, each letter the doubled one.
+         * the word gets the calm envelope, each syllable or letter the
+         * doubled one.
          */
-        if (word.emphasis) {
+        if (word.emphasis || word.grouped) {
           const wordElement = wordElements.get(wordIndex);
           if (wordElement) {
             const wordTargets = motionTargets(
@@ -501,10 +575,14 @@ function useLyricMotion({
         for (const unit of word.units) {
           const progress = word.emphasis
             ? clamp01((easedWord - unit.start) / unit.duration)
-            : wordProgress;
+            : word.grouped
+              ? clamp01((wordProgress - unit.start) / unit.duration)
+              : wordProgress;
           const glowProgress = word.emphasis
             ? clamp01((easedWord - unit.start) / unit.glowDuration)
-            : wordProgress;
+            : word.grouped
+              ? progress
+              : wordProgress;
           const targets = motionTargets(progress, glowProgress, word.emphasis);
 
           let unitSprings = springs.get(unit.refIndex);
@@ -576,6 +654,75 @@ function useLyricMotion({
   }, [active, enabled, targetRef, words]);
 }
 
+interface LineSweepOptions {
+  active: boolean;
+  enabled: boolean;
+  isPlaying: boolean;
+  positionMs: number;
+  line: LyricLine;
+  targetRef: { readonly current: HTMLSpanElement | null };
+}
+
+/**
+ * Line-synced lyrics get a single gradient front that travels across the whole
+ * line. Karaoke mode already has per-word fronts, so this hook only runs for
+ * the active line in Synced mode.
+ */
+function useLineSweep({
+  active,
+  enabled,
+  isPlaying,
+  positionMs,
+  line,
+  targetRef,
+}: LineSweepOptions): void {
+  const positionRef = useRef(positionMs);
+  const playingRef = useRef(isPlaying);
+  const anchorRef = useRef({ value: positionMs, at: 0 });
+
+  useLayoutEffect(() => {
+    positionRef.current = positionMs;
+    playingRef.current = isPlaying;
+    anchorRef.current = { value: positionMs, at: performance.now() };
+  }, [positionMs, isPlaying]);
+
+  useLayoutEffect(() => {
+    if (!active || !enabled) return;
+    const target = targetRef.current;
+    if (!target) return;
+
+    const apply = (position: number) => {
+      const progress = lineProgress(line, position);
+      const front = -20 + 120 * progress;
+      const glow = sampleCurve(GLOW_CURVE, progress);
+      target.style.setProperty("--line-p", front.toFixed(2));
+      target.style.setProperty("--line-g", glow.toFixed(3));
+    };
+
+    let frame = 0;
+    const tick = (now: number) => {
+      const anchor = anchorRef.current;
+      const elapsed =
+        anchor.at === 0
+          ? 0
+          : Math.min(180, Math.max(0, now - anchor.at));
+      apply(
+        playingRef.current ? anchor.value + elapsed : positionRef.current,
+      );
+      frame = requestAnimationFrame(tick);
+    };
+
+    apply(positionRef.current);
+    frame = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      target.style.removeProperty("--line-p");
+      target.style.removeProperty("--line-g");
+    };
+  }, [active, enabled, line, targetRef]);
+}
+
 interface LyricsLineProps {
   line: LyricLine;
   index: number;
@@ -640,6 +787,22 @@ export const LyricsLine = memo(
       targetRef: textRef,
     });
 
+    const sweepEnabled =
+      mode === "synced" &&
+      active &&
+      animated &&
+      !reducedMotion &&
+      !searchActive;
+
+    useLineSweep({
+      active,
+      enabled: sweepEnabled,
+      isPlaying,
+      positionMs,
+      line,
+      targetRef: textRef,
+    });
+
     return (
       <motion.div
         ref={innerRef}
@@ -687,6 +850,7 @@ export const LyricsLine = memo(
             data-active={active ? "true" : "false"}
             data-sung={sung ? "true" : undefined}
             data-karaoke={karaoke ? "true" : undefined}
+            data-sweep={sweepEnabled ? "true" : undefined}
             style={{
               transformOrigin: centered
                 ? "center center"
@@ -705,9 +869,16 @@ export const LyricsLine = memo(
                   {word.leading}
                   {word.units.length > 0 && (
                     <span
-                      className={word.emphasis ? "lyrics-motion-word" : undefined}
+                      className={
+                        word.emphasis || word.grouped
+                          ? "lyrics-motion-word"
+                          : undefined
+                      }
                       data-emphasis={word.emphasis ? "true" : undefined}
-                      data-lyric-word={word.emphasis ? wordIndex : undefined}
+                      data-grouped={word.grouped ? "true" : undefined}
+                      data-lyric-word={
+                        word.emphasis || word.grouped ? wordIndex : undefined
+                      }
                     >
                       {word.segments.map((segment, segmentIndex) =>
                         segment.kind === "space" ? (
@@ -716,6 +887,7 @@ export const LyricsLine = memo(
                           <span
                             key={`u${segment.unit.refIndex}`}
                             data-lyric-unit={segment.unit.refIndex}
+                            data-part={segment.unit.part}
                             className="lyrics-motion-unit"
                           >
                             {segment.unit.text}
@@ -738,11 +910,11 @@ export const LyricsLine = memo(
                       : undefined
                   }
                 >
-                  {highlightText(word.text, searchQuery)}
+                  {highlightText(word.romanized ?? word.text, searchQuery)}
                 </span>
               ))
             ) : (
-              highlightText(line.text, searchQuery)
+              highlightText(line.romanizedText ?? line.text, searchQuery)
             )}
           </span>
         </motion.button>

@@ -240,6 +240,14 @@ export interface LyricWord {
    * They are display-only and cannot mark where the vocals actually end.
    */
   estimated?: boolean;
+  /**
+   * This token continues the previous token without a word boundary. Spotify
+   * and enhanced LRC can split one word into several syllable chunks; keeping
+   * the flag lets the renderer animate them as one word.
+   */
+  partOfWord?: boolean;
+  /** Romanized text for this token, when romanization is enabled. */
+  romanized?: string;
 }
 
 export interface LyricLine {
@@ -247,6 +255,8 @@ export interface LyricLine {
   endTime: number;
   text: string;
   words: LyricWord[];
+  /** Romanized text for the whole line, when romanization is enabled. */
+  romanizedText?: string;
 }
 
 export interface LyricsPayload {

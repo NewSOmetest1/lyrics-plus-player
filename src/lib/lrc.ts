@@ -15,6 +15,53 @@ const METADATA_TAG = /^\[(ar|ti|al|by|offset|length|re|ve|au|tool):/i;
 const SECTION_TAG =
   /^\[(verse|chorus|bridge|intro|outro|pre[- ]?chorus|hook|refrain|instrumental|solo)[^\]]*\]$/i;
 
+interface WordSegment {
+  index: number;
+  segment: string;
+}
+interface WordSegmenterLike {
+  segment(input: string): Iterable<WordSegment>;
+}
+
+const wordSegmenter: WordSegmenterLike | null = (() => {
+  try {
+    const Segmenter = (
+      Intl as unknown as {
+        Segmenter?: new (
+          locales?: string | string[],
+          options?: { granularity: "word" },
+        ) => WordSegmenterLike;
+      }
+    ).Segmenter;
+    return Segmenter
+      ? new Segmenter(undefined, { granularity: "word" })
+      : null;
+  } catch {
+    return null;
+  }
+})();
+
+/**
+ * Offsets where a new word starts. Intl.Segmenter understands CJK word
+ * boundaries, so Spotify's syllable chunks can be joined into words without
+ * relying on spaces alone.
+ */
+function wordBoundaries(text: string): Set<number> {
+  const boundaries = new Set<number>([0]);
+  if (!wordSegmenter) {
+    for (let index = 1; index < text.length; index += 1) {
+      if (/\s/.test(text[index]) && !/\s/.test(text[index - 1])) {
+        boundaries.add(index);
+      }
+    }
+    return boundaries;
+  }
+  for (const segment of wordSegmenter.segment(text)) {
+    boundaries.add(segment.index);
+  }
+  return boundaries;
+}
+
 /** True when the file carries enhanced-LRC word timings (`<mm:ss.xx>`). */
 export function hasWordTimings(content: string): boolean {
   WORD_TAG.lastIndex = 0;
@@ -152,7 +199,6 @@ function parseWords(
   start: number,
   end: number,
 ): { text: string; words: LyricWord[] } {
-  const tagged: LyricWord[] = [];
   const matches: { index: number; end: number; time: number }[] = [];
 
   WORD_TAG.lastIndex = 0;
@@ -166,24 +212,33 @@ function parseWords(
   }
 
   if (matches.length > 0) {
+    const pieces: Array<{ time: number; text: string }> = [];
     const prefix = rawText.slice(0, matches[0].index);
     if (prefix.trim()) {
-      tagged.push({ time: start, text: prefix });
+      pieces.push({ time: start, text: prefix });
     }
     matches.forEach((tag, index) => {
       const next = matches[index + 1];
       const text = rawText.slice(tag.end, next ? next.index : rawText.length);
       if (text.length > 0) {
-        tagged.push({ time: tag.time, text });
+        pieces.push({ time: tag.time, text });
       }
     });
-    const text = tagged
-      .map((word) => word.text)
-      .join("")
-      .replace(/\s+/g, " ")
-      .trim();
+
+    const fullText = pieces.map((piece) => piece.text).join("");
+    const boundaries = wordBoundaries(fullText);
+    let offset = 0;
+    const words = pieces.map((piece) => {
+      const startOffset = offset;
+      offset += piece.text.length;
+      return {
+        ...piece,
+        partOfWord: startOffset > 0 && !boundaries.has(startOffset),
+      };
+    });
+    const text = fullText.replace(/\s+/g, " ").trim();
     if (text) {
-      return { text, words: tagged };
+      return { text, words };
     }
   }
 
