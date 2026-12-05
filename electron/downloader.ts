@@ -449,6 +449,14 @@ export class DownloadManager {
       ...process.env,
       RIP_FIX_COVERS: "true",
       PYTHONUNBUFFERED: "1",
+      // The strict pass just proved there is no FLAC. Do not spend another
+      // few minutes re-querying Mornye and Soulseek in the fallback pass.
+      ...(batch.mode === "best"
+        ? {
+            RIP_MORNYE_FALLBACK: "0",
+            RIP_SOULSEEK_FALLBACK: "0",
+          }
+        : {}),
     };
 
     let child: ReturnType<typeof spawn>;
