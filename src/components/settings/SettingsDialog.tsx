@@ -73,6 +73,11 @@ const PROVIDER_META: Record<
     description: "Spotify Color Lyrics. Native login stores both sp_dc and sp_key.",
     badge: "sp_dc + sp_key",
   },
+  apple: {
+    name: "Apple Music",
+    description: "Word-synced TTML via the free Lyrically proxy. No login required.",
+    badge: "free proxy",
+  },
   musixmatch: {
     name: "Musixmatch",
     description: "App-mobile API with word-level richsync. Token handled automatically.",
@@ -106,7 +111,7 @@ const SYNC_MODE_META: Record<LyricsMode, { name: string; description: string }> 
 };
 
 async function runProviderTest(
-  provider: "lrclib" | "spotify" | "musixmatch",
+  provider: "lrclib" | "spotify" | "apple" | "musixmatch",
 ): Promise<ProviderTestResult | null> {
   const meta = PROVIDER_META[provider];
   try {
@@ -143,7 +148,7 @@ function TestProviderButton({
   onTest,
   label = "Test",
 }: {
-  provider: "lrclib" | "spotify" | "musixmatch";
+  provider: "lrclib" | "spotify" | "apple" | "musixmatch";
   busy: boolean;
   result?: "success" | "error" | null;
   onTest: () => void;

@@ -1025,7 +1025,7 @@ export interface PlaybackHandlers {
 }
 
 export interface ProviderTestResult {
-  provider: "lrclib" | "spotify" | "musixmatch";
+  provider: "lrclib" | "spotify" | "apple" | "musixmatch";
   ok: boolean;
   status: number | null;
   statusText: string;
@@ -1186,11 +1186,21 @@ export const backend = {
         ok: provider !== "spotify",
         status: 200,
         statusText: "200 OK",
-        lines: provider === "lrclib" ? 58 : 0,
-        synced: provider === "lrclib",
-        syncType: provider === "spotify" ? "LINE_SYNCED" : undefined,
+        lines: provider === "lrclib" ? 58 : provider === "apple" ? 38 : 0,
+        synced: provider === "lrclib" || provider === "apple",
+        syncType:
+          provider === "spotify"
+            ? "LINE_SYNCED"
+            : provider === "apple"
+              ? "Syllable"
+              : undefined,
         sample: ["I've been tryin' to call", "I've been on my own for long enough"],
-        message: provider === "spotify" ? "Browser preview has no sp_dc cookie" : "Demo result",
+        message:
+          provider === "spotify"
+            ? "Browser preview has no sp_dc cookie"
+            : provider === "apple"
+              ? "Demo result from the free Apple proxy"
+              : "Demo result",
       };
     }
     return electronApi().invoke<ProviderTestResult>("test_provider", {

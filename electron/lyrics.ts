@@ -13,7 +13,13 @@ const USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 const LRC_PATTERN = /\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/;
 
-type ProviderId = "lrclib" | "spotify" | "musixmatch" | "embedded" | "genius";
+type ProviderId =
+  | "lrclib"
+  | "spotify"
+  | "apple"
+  | "musixmatch"
+  | "embedded"
+  | "genius";
 
 interface ProviderSetting {
   id: ProviderId;
@@ -23,6 +29,7 @@ interface ProviderSetting {
 const DEFAULT_PROVIDERS: ProviderSetting[] = [
   { id: "lrclib", enabled: true },
   { id: "spotify", enabled: false },
+  { id: "apple", enabled: false },
   { id: "musixmatch", enabled: false },
   { id: "embedded", enabled: true },
   // Unsynced-only fallback: Genius has no timestamps, so it runs last.
@@ -758,6 +765,413 @@ async function fetchSpotify(
     return spotifyToLrc(lines);
   } catch (error) {
     console.warn("[lyrics] Spotify failed:", error);
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Apple Music — free Lyrically proxy + iTunes Search                         */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Apple's private amp-api needs a developer token *and* a media-user-token
+ * from an Apple Music subscription. The developer token can be scraped from
+ * the public web player, but the user token cannot be obtained for free, so
+ * the direct route is not a free option. This provider instead uses the free
+ * Lyrically proxy, which only receives the public iTunes catalog id.
+ */
+
+const APPLE_PROXY_URL = "https://lyrics.paxsenix.org/apple-music/lyrics";
+const APPLE_ID_SETTING = "apple_track_ids";
+const APPLE_ID_CACHE_LIMIT = 500;
+const APPLE_MISS_TTL = 6 * 60 * 60 * 1000;
+
+const APPLE_VARIANT_PATTERN =
+  /\b(?:remix|re-mix|live|instrumental|karaoke|cover|acoustic|demo|edit|mix|version|remaster(?:ed)?|sped\s*up|slowed|reverb|nightcore|8d|orchestral|piano|guitar|unplugged|a\s*cappella|deluxe|bonus|explicit|clean|radio|extended)\b/i;
+
+/**
+ * Only parenthetical/bracket groups and a trailing dash segment can carry a
+ * version tag. Matching the whole title would reject legitimate songs such as
+ * "Mix It Up".
+ */
+function appleHasVariant(title: string): boolean {
+  const groups = title.matchAll(/[([{]([^)\]}]+)[)\]}]|(?:^|\s)-\s*([^-]+)$/g);
+  for (const group of groups) {
+    const tag = group[1] ?? group[2] ?? "";
+    if (APPLE_VARIANT_PATTERN.test(tag)) return true;
+  }
+  return false;
+}
+
+interface AppleSearchTrack {
+  trackId?: number;
+  trackName?: string;
+  artistName?: string;
+  collectionName?: string;
+  trackTimeMillis?: number;
+  kind?: string;
+}
+
+interface AppleLyricsResponse {
+  elrc?: string;
+  lrc?: string;
+  ttmlContent?: string;
+  content?: string;
+  syncType?: string;
+  provider?: string;
+}
+
+const appleTrackIdCache = new Map<string, string>();
+const appleTrackMissCache = new Map<string, number>();
+let appleIdCacheStore: LibraryStore | null = null;
+
+function appleCacheKeyPart(value: string): string {
+  return normalizeForMatch(value) || value.trim().toLowerCase();
+}
+
+function appleTrackKey(title: string, artist: string): string {
+  return `${appleCacheKeyPart(artist)}|${appleCacheKeyPart(title)}`;
+}
+
+function loadAppleIdCache(store: LibraryStore): void {
+  if (appleIdCacheStore === store) return;
+  appleIdCacheStore = store;
+  appleTrackIdCache.clear();
+  const raw = store.getSetting(APPLE_ID_SETTING);
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string" && value.trim()) {
+        appleTrackIdCache.set(key, value.trim());
+      }
+    }
+  } catch (error) {
+    console.warn("[lyrics] could not read Apple id cache:", error);
+  }
+}
+
+function persistAppleIdCache(store: LibraryStore): void {
+  try {
+    store.setSetting(
+      APPLE_ID_SETTING,
+      JSON.stringify(Object.fromEntries(appleTrackIdCache)),
+    );
+  } catch (error) {
+    console.warn("[lyrics] could not persist Apple id cache:", error);
+  }
+}
+
+function cacheAppleTrackId(
+  store: LibraryStore,
+  key: string,
+  trackId: string,
+): void {
+  loadAppleIdCache(store);
+  if (appleTrackIdCache.size >= APPLE_ID_CACHE_LIMIT) {
+    const oldest = appleTrackIdCache.keys().next().value;
+    if (oldest !== undefined) appleTrackIdCache.delete(oldest);
+  }
+  appleTrackIdCache.set(key, trackId);
+  appleTrackMissCache.delete(key);
+  persistAppleIdCache(store);
+}
+
+function cacheAppleMiss(key: string): void {
+  if (appleTrackMissCache.size >= APPLE_ID_CACHE_LIMIT) {
+    const oldest = appleTrackMissCache.keys().next().value;
+    if (oldest !== undefined) appleTrackMissCache.delete(oldest);
+  }
+  appleTrackMissCache.set(key, Date.now() + APPLE_MISS_TTL);
+}
+
+async function appleSearchTracks(query: string): Promise<AppleSearchTrack[]> {
+  const url = `https://itunes.apple.com/search?${new URLSearchParams({
+    term: query,
+    entity: "song",
+    limit: "25",
+    country: "US",
+  })}`;
+  try {
+    const response = await net.fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) {
+      console.warn(`[lyrics] iTunes search HTTP ${response.status}`);
+      return [];
+    }
+    const payload = (await response.json()) as {
+      results?: AppleSearchTrack[];
+    };
+    return Array.isArray(payload.results) ? payload.results : [];
+  } catch (error) {
+    console.warn(
+      "[lyrics] iTunes search failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    return [];
+  }
+}
+
+/**
+ * iTunes Search returns covers and remasters next to the album version. Match
+ * the cleaned title, the artist and (when known) the duration, and reject
+ * version-tagged results unless the local track itself carries that tag.
+ */
+function selectAppleTrack(
+  candidates: AppleSearchTrack[],
+  track: TrackRecord,
+): AppleSearchTrack | null {
+  const cleaned = cleanTrackTitle(track.title, track.artist);
+  const wantedTitle = normalizeForMatch(cleaned.title || track.title);
+  const wantedArtist = cleaned.artist || track.artist;
+  if (!wantedTitle) return null;
+
+  const originalHasVariant = appleHasVariant(track.title);
+  let best: { track: AppleSearchTrack; score: number } | null = null;
+
+  for (const candidate of candidates) {
+    if (!candidate?.trackId || candidate.kind !== "song") continue;
+    const rawTitle = candidate.trackName ?? "";
+    if (!rawTitle) continue;
+    if (!originalHasVariant && appleHasVariant(rawTitle)) continue;
+
+    const title = normalizeForMatch(rawTitle);
+    if (!title) continue;
+    const exactTitle = title === wantedTitle;
+    if (
+      !exactTitle &&
+      !title.includes(wantedTitle) &&
+      !wantedTitle.includes(title)
+    ) {
+      continue;
+    }
+
+    const rawArtist = candidate.artistName ?? "";
+    const artist = normalizeForMatch(rawArtist);
+    const artistOk =
+      !wantedArtist ||
+      !artist ||
+      areArtistsMatching(wantedArtist, rawArtist) ||
+      artist.includes(normalizeForMatch(wantedArtist)) ||
+      normalizeForMatch(wantedArtist).includes(artist);
+    if (!artistOk) continue;
+
+    const durationDiff =
+      track.durationMs > 0 && typeof candidate.trackTimeMillis === "number"
+        ? Math.abs(candidate.trackTimeMillis - track.durationMs)
+        : null;
+    if (durationDiff !== null && durationDiff > 15_000) continue;
+
+    const score =
+      (exactTitle ? 0 : 100) +
+      (durationDiff === null ? 5 : durationDiff / 1_000);
+    if (!best || score < best.score) best = { track: candidate, score };
+  }
+
+  return best?.track ?? null;
+}
+
+async function resolveAppleTrackId(
+  track: TrackRecord,
+  store: LibraryStore,
+): Promise<string | null> {
+  const key = appleTrackKey(track.title, track.artist);
+  loadAppleIdCache(store);
+  const cached = appleTrackIdCache.get(key);
+  if (cached) return cached;
+  const missUntil = appleTrackMissCache.get(key);
+  if (missUntil && Date.now() < missUntil) return null;
+
+  const cleaned = cleanTrackTitle(track.title, track.artist);
+  const artist = cleaned.artist || track.artist;
+  const title = cleaned.title || track.title;
+  const queries = [
+    [artist, title].filter(Boolean).join(" ").trim(),
+    [title, artist].filter(Boolean).join(" ").trim(),
+  ].filter(Boolean);
+
+  for (const query of queries) {
+    const candidates = await appleSearchTracks(query);
+    const match = selectAppleTrack(candidates, track);
+    if (match?.trackId) {
+      const id = String(match.trackId);
+      cacheAppleTrackId(store, key, id);
+      console.info(
+        `[lyrics] Apple match: ${artist} — ${title} -> ${id} (${match.trackName ?? "?"})`,
+      );
+      return id;
+    }
+  }
+
+  cacheAppleMiss(key);
+  console.info(`[lyrics] Apple match not found: ${artist} — ${title}`);
+  return null;
+}
+
+function parseAppleTimecode(value: string | undefined): number | null {
+  if (!value) return null;
+  const parts = value.trim().split(":");
+  if (parts.length === 0 || parts.length > 3) return null;
+  const secondsPart = parts[parts.length - 1].replace(",", ".");
+  if (!/^\d+(?:\.\d+)?$/.test(secondsPart)) return null;
+  const seconds = Number.parseFloat(secondsPart);
+  if (!Number.isFinite(seconds)) return null;
+  const minutes =
+    parts.length >= 2 ? Number.parseInt(parts[parts.length - 2], 10) : 0;
+  const hours = parts.length === 3 ? Number.parseInt(parts[0], 10) : 0;
+  if (!Number.isFinite(minutes) || !Number.isFinite(hours)) return null;
+  return Math.round((hours * 3600 + minutes * 60 + seconds) * 1000);
+}
+
+function decodeXmlEntities(value: string): string {
+  const named: Record<string, string> = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " ",
+  };
+  return value.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (entity, body: string) => {
+    if (body.startsWith("#")) {
+      const hex = body[1]?.toLowerCase() === "x";
+      const code = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
+      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return entity;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return entity;
+      }
+    }
+    return named[body.toLowerCase()] ?? entity;
+  });
+}
+
+function formatAppleLrcTime(ms: number): string {
+  const safe = Math.max(0, ms);
+  const minutes = Math.floor(safe / 60_000);
+  const seconds = Math.floor((safe % 60_000) / 1000);
+  const millis = Math.floor(safe % 1000);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
+}
+
+function appleAttr(attrs: string, name: string): string | undefined {
+  const match = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}="([^"]*)"`, "i").exec(
+    attrs,
+  );
+  return match?.[1];
+}
+
+/**
+ * Minimal Apple TTML -> enhanced LRC conversion, used when the proxy returns
+ * raw TTML instead of its pre-built ELRC. Background spans are skipped for
+ * now; the renderer has no background-vocal lane yet.
+ */
+function appleTtmlToLrc(ttml: string): string | null {
+  if (!ttml.includes("<tt")) return null;
+  const plain = /itunes:timing="None"/i.test(ttml);
+  const paragraphs = [
+    ...ttml.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi),
+  ];
+  if (paragraphs.length === 0) return null;
+
+  const output: string[] = [];
+  for (const [, attrs, rawContent] of paragraphs) {
+    const begin = parseAppleTimecode(appleAttr(attrs, "begin"));
+    const content = rawContent.replace(
+      /<span\b[^>]*\bttm:role="x-bg"[^>]*>[\s\S]*?<\/span>/gi,
+      "",
+    );
+    const text = decodeXmlEntities(content.replace(/<[^>]*>/g, ""))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text) continue;
+    if (plain || begin === null) {
+      output.push(text);
+      continue;
+    }
+
+    const spans: Array<{ time: number; text: string }> = [];
+    for (const span of content.matchAll(/<span\b([^>]*)>([\s\S]*?)<\/span>/gi)) {
+      const spanBegin = parseAppleTimecode(appleAttr(span[1], "begin"));
+      const spanText = decodeXmlEntities(span[2].replace(/<[^>]*>/g, ""))
+        .replace(/\s+/g, " ")
+        .trim();
+      if (spanBegin !== null && spanText) {
+        spans.push({ time: spanBegin, text: spanText });
+      }
+    }
+
+    if (spans.length === 0) {
+      output.push(`[${formatAppleLrcTime(begin)}]${text}`);
+      continue;
+    }
+
+    let line = `[${formatAppleLrcTime(begin)}]`;
+    let cursor = 0;
+    for (const span of spans) {
+      const index = text.indexOf(span.text, cursor);
+      if (index < 0) continue;
+      line += text.slice(cursor, index);
+      line += `<${formatAppleLrcTime(span.time)}>${span.text}`;
+      cursor = index + span.text.length;
+    }
+    line += text.slice(cursor);
+    output.push(line);
+  }
+
+  return output.length > 0 ? output.join("\n") : null;
+}
+
+async function fetchAppleLyricsById(id: string): Promise<string | null> {
+  const url = `${APPLE_PROXY_URL}?${new URLSearchParams({ id, v: "2" })}`;
+  const response = await net.fetch(url, {
+    headers: {
+      "User-Agent": USER_AGENT,
+      Accept: "application/json",
+    },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) {
+    console.warn(`[lyrics] Apple proxy HTTP ${response.status}`);
+    return null;
+  }
+
+  const body = (await response.text()).replace(/^\uFEFF/, "").trim();
+  if (!body) return null;
+
+  if (body.startsWith("<")) return appleTtmlToLrc(body);
+
+  let payload: AppleLyricsResponse;
+  try {
+    payload = JSON.parse(body) as AppleLyricsResponse;
+  } catch {
+    return body.includes("<tt") ? appleTtmlToLrc(body) : null;
+  }
+
+  const ttml = payload.ttmlContent ?? payload.content;
+  const content =
+    payload.elrc?.trim() ||
+    payload.lrc?.trim() ||
+    (ttml ? appleTtmlToLrc(ttml) : null);
+  return content?.trim() || null;
+}
+
+async function fetchApple(
+  track: TrackRecord,
+  store: LibraryStore,
+): Promise<string | null> {
+  try {
+    const id = await resolveAppleTrackId(track, store);
+    if (!id) return null;
+    return await fetchAppleLyricsById(id);
+  } catch (error) {
+    console.warn("[lyrics] Apple failed:", error);
     return null;
   }
 }
@@ -1516,6 +1930,10 @@ async function runProvider(
       const content = await fetchSpotify(track, spDc, spKey, store);
       return content ? { content, instrumental: false } : null;
     }
+    case "apple": {
+      const content = await fetchApple(track, store);
+      return content ? { content, instrumental: false } : null;
+    }
     case "musixmatch": {
       const result = await fetchMusixmatch(track, store);
       return result.content ? { content: result.content, instrumental: result.instrumental } : null;
@@ -1660,7 +2078,7 @@ export async function resolveStreamLyrics(
 /* Provider diagnostics (Settings → Test Connection + scripts/test-providers) */
 /* ------------------------------------------------------------------------- */
 
-export type TestProviderId = "lrclib" | "spotify" | "musixmatch";
+export type TestProviderId = "lrclib" | "spotify" | "apple" | "musixmatch";
 
 export interface ProviderTestResult {
   provider: TestProviderId;
@@ -1839,6 +2257,43 @@ async function testSpotify(
   }
 }
 
+async function testApple(store: LibraryStore): Promise<ProviderTestResult> {
+  const result = resultBase("apple");
+  try {
+    const track = diagnosticsTrack();
+    const id = await resolveAppleTrackId(track, store);
+    if (!id) {
+      result.status = 404;
+      result.statusText = statusText(404);
+      result.message =
+        "iTunes Search found no matching Apple Music track for this title.";
+      return result;
+    }
+
+    const content = await fetchAppleLyricsById(id);
+    if (!content) {
+      result.status = 404;
+      result.statusText = statusText(404);
+      result.message = `Apple Music has no lyrics for catalog id ${id}, or the free proxy is unavailable.`;
+      return result;
+    }
+
+    const wordSynced = /<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/.test(content);
+    result.ok = true;
+    result.status = 200;
+    result.statusText = statusText(200);
+    result.lines = content.split(/\r?\n/).filter((line) => line.trim()).length;
+    result.synced = isSynced(content);
+    result.syncType = wordSynced ? "Syllable" : result.synced ? "Line" : "Plain";
+    result.sample = sampleLines(content);
+    result.message = `Apple Music found ${result.lines} lines via the free Lyrically proxy (id ${id})`;
+    return result;
+  } catch (error) {
+    result.message = `Network error: ${error instanceof Error ? error.message : String(error)}`;
+    return result;
+  }
+}
+
 async function testMusixmatch(store: LibraryStore): Promise<ProviderTestResult> {
   const result = resultBase("musixmatch");
   try {
@@ -1887,6 +2342,8 @@ export async function testProvider(
           ? credentials.spKey.trim()
           : (store.getSetting("spotify_sp_key")?.trim() ?? ""),
       );
+    case "apple":
+      return testApple(store);
     case "musixmatch":
       return testMusixmatch(store);
     default:
@@ -1900,5 +2357,14 @@ export const geniusTestUtils = {
   selectGeniusSong,
   geniusSongUrl,
   parseGeniusLyrics,
+};
+
+/** Apple helpers exercised by `scripts/test-apple.cjs`. */
+export const appleTestUtils = {
+  selectAppleTrack,
+  parseAppleTimecode,
+  appleTtmlToLrc,
+  fetchAppleLyricsById,
+  resolveAppleTrackId,
 };
 

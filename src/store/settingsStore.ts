@@ -9,6 +9,7 @@ export type LyricsAlign = "left" | "center" | "right";
 export type ProviderId =
   | "lrclib"
   | "spotify"
+  | "apple"
   | "musixmatch"
   | "embedded"
   | "genius";
@@ -95,6 +96,7 @@ export const DEFAULT_SETTINGS: ClientSettings = {
   providers: [
     { id: "lrclib", enabled: true },
     { id: "spotify", enabled: false },
+    { id: "apple", enabled: false },
     { id: "musixmatch", enabled: false },
     { id: "embedded", enabled: true },
     { id: "genius", enabled: true },

@@ -68,6 +68,21 @@ export function hasWordTimings(content: string): boolean {
   return WORD_TAG.test(content);
 }
 
+/**
+ * Enhanced LRC can close a line with a final `<mm:ss.xx>` tag that carries no
+ * text, as Apple's ELRC export does. Treat it as the line end instead of
+ * stretching the last word until the next line.
+ */
+function trailingWordEnd(text: string): number | null {
+  WORD_TAG.lastIndex = 0;
+  let last: RegExpExecArray | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = WORD_TAG.exec(text)) !== null) last = match;
+  if (!last) return null;
+  if (text.slice(last.index + last[0].length).trim()) return null;
+  return toMs(last[1], last[2], last[3]);
+}
+
 function toMs(minutes: string, seconds: string, fraction?: string): number {
   const fractionMs = fraction ? Number(fraction.padEnd(3, "0")) : 0;
   return (Number(minutes) * 60 + Number(seconds)) * 1000 + fractionMs;
@@ -114,7 +129,12 @@ export function parseLrc(content: string): LyricLine[] {
   // which are often used as instrumental gaps in LRC files).
   const timed = raw.map((line, index) => {
     const next = raw.slice(index + 1).find((candidate) => candidate.time > line.time);
-    const endTime = next ? next.time : line.time + 5_000;
+    const hint = trailingWordEnd(line.text);
+    const endTime = next
+      ? hint !== null
+        ? Math.min(next.time, hint)
+        : next.time
+      : (hint ?? line.time + 5_000);
     return { ...line, endTime: Math.max(endTime, line.time + 500) };
   });
 

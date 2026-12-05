@@ -74,6 +74,8 @@ export function formatSource(source: string | null): string {
       return "Local .lrc";
     case "musixmatch":
       return "Musixmatch";
+    case "apple":
+      return "Apple Music";
     case "cache":
       return "Cached";
     default:
