@@ -762,6 +762,68 @@ async function fetchSpotify(
   }
 }
 
+const SPOTIFY_TRACK_PAGE = "https://open.spotify.com/track";
+const SPOTIFY_TRACK_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
+
+/**
+ * Public Spotify track URL for the share menu. A track id stored in the
+ * library wins immediately; otherwise reuse the same cached search chain as
+ * the Spotify lyrics provider so the menu can link tracks that only have a
+ * title and artist.
+ */
+export async function resolveSpotifyTrackUrl(
+  store: LibraryStore,
+  track: TrackRecord,
+): Promise<string | null> {
+  const direct = track.spotifyTrackId?.trim();
+  if (direct && SPOTIFY_TRACK_ID_PATTERN.test(direct)) {
+    return `${SPOTIFY_TRACK_PAGE}/${direct}`;
+  }
+
+  const spDc = store.getSetting("spotify_sp_dc")?.trim() ?? "";
+  const spKey = store.getSetting("spotify_sp_key")?.trim() ?? "";
+  if (!spDc || !spKey) return null;
+
+  try {
+    const auth = await spotifyAccessToken(spDc, spKey);
+    if (!auth.token) return null;
+    const searchTrack = direct
+      ? { ...track, spotifyTrackId: null }
+      : track;
+    const trackId = await resolveSpotifyTrackId(
+      auth.token,
+      spDc,
+      spKey,
+      searchTrack,
+      store,
+    );
+    return trackId ? `${SPOTIFY_TRACK_PAGE}/${trackId}` : null;
+  } catch (error) {
+    console.warn(
+      "[links] Spotify lookup failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    return null;
+  }
+}
+
+/** Public Genius song page for the share menu. No lyrics HTML is fetched. */
+export async function resolveGeniusTrackUrl(
+  track: TrackRecord,
+): Promise<string | null> {
+  try {
+    const songs = await geniusSearchCandidates(track);
+    const song = selectGeniusSong(songs, track.title, track.artist);
+    return song ? geniusSongUrl(song) : null;
+  } catch (error) {
+    console.warn(
+      "[links] Genius lookup failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    return null;
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Musixmatch — autonomous app-mobile client (Spicetify-compatible)           */
 /* ------------------------------------------------------------------------- */

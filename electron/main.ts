@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -22,6 +23,12 @@ import {
   testProvider,
   type TestProviderId,
 } from "./lyrics";
+import {
+  isTrackLinkService,
+  isTrackServiceUrl,
+  resolveTrackLink,
+  trackFromLinkRequest,
+} from "./track-links";
 import * as spotifyAuth from "./spotify-auth.cjs";
 import { downloadCover, openCoversFolder } from "./cover-download";
 import { pruneCoversCache } from "./covers-lru";
@@ -528,6 +535,36 @@ function registerIpc(): void {
       return resolveLyrics(store, track, Boolean(payload.force));
     },
   );
+
+  ipcMain.handle("links:resolve", async (_event, payload: unknown) => {
+    const track = trackFromLinkRequest(store, payload);
+    if (!track) throw new Error("Track not found");
+    const request = (payload ?? {}) as {
+      service?: unknown;
+      force?: unknown;
+    };
+    if (!isTrackLinkService(request.service)) {
+      throw new Error("Unsupported link service");
+    }
+    return resolveTrackLink(
+      store,
+      track,
+      request.service,
+      request.force === true,
+    );
+  });
+
+  ipcMain.handle("links:open", async (_event, payload: unknown) => {
+    if (!isTrackServiceUrl(payload)) throw new Error("Unsupported link");
+    await shell.openExternal(payload);
+    return true;
+  });
+
+  ipcMain.handle("clipboard:write", (_event, text: unknown) => {
+    if (typeof text !== "string") return false;
+    clipboard.writeText(text);
+    return true;
+  });
 
   ipcMain.handle("search_lyrics", (_event, query: unknown) => {
     if (typeof query !== "string") return [];

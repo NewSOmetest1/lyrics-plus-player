@@ -1036,6 +1036,9 @@ export interface ProviderTestResult {
   message: string;
 }
 
+/** Public service pages resolved for the current track's share menu. */
+export type TrackLinkService = "spotify" | "genius";
+
 export const backend = {
   async getTracks(): Promise<Track[]> {
     if (!isElectron) return DEMO_TRACKS;
@@ -1833,6 +1836,44 @@ export const backend = {
   async clearAllLyricsCache(): Promise<number> {
     if (!isElectron) return 0;
     return electronApi().invoke<number>("clear_all_lyrics_cache");
+  },
+
+  async resolveTrackLink(
+    track: Track,
+    service: TrackLinkService,
+    force = false,
+  ): Promise<string | null> {
+    if (!isElectron) return null;
+    return electronApi().invoke<string | null>("links:resolve", {
+      id: typeof track.id === "number" ? track.id : null,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+      spotifyTrackId: track.spotifyTrackId ?? track.streamSpotifyId ?? null,
+      service,
+      force,
+    });
+  },
+
+  async openExternalLink(url: string): Promise<boolean> {
+    if (!isElectron) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return true;
+    }
+    return electronApi().invoke<boolean>("links:open", url);
+  },
+
+  async copyText(text: string): Promise<boolean> {
+    if (!isElectron) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return electronApi().invoke<boolean>("clipboard:write", text);
   },
 
   async downloadCover(

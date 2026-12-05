@@ -14,6 +14,7 @@ import {
   toggleTrackLike,
   useTrackLiked,
 } from "@/components/player/StreamActions";
+import { TrackLinksMenu } from "@/components/player/TrackLinksMenu";
 import {
   openArtistForAlbum,
   openLocalTrackAlbum,
@@ -41,10 +42,11 @@ export function NowPlayingPanel() {
   return (
     <aside className="now-playing-content flex h-full min-h-0 w-full min-w-0 shrink-0 flex-col">
       <div className="now-playing-card lucid-glass-panel glass flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl p-4">
-        <div className="flex items-center">
+        <div className="flex items-center justify-between">
           <span className="text-[9.5px] font-bold uppercase tracking-[0.2em] text-white/30">
             Now playing
           </span>
+          <TrackLinksMenu track={track} />
         </div>
 
         <div className="relative mx-auto mt-3 w-full min-w-0">
