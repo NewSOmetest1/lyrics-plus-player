@@ -62,6 +62,10 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
   const focusTimer = useRef<number | null>(null);
   const lastTrackRef = useRef(currentTrack?.id);
   const intermissionRefs = useRef(new Map<string, HTMLDivElement>());
+  const userScrollUntil = useRef(0);
+  const programmaticScrollUntil = useRef(0);
+  const browsingTimer = useRef<number | null>(null);
+  const [userBrowsing, setUserBrowsing] = useState(false);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -207,9 +211,13 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
       index: number,
       intermissionId: string | null,
       behavior: ScrollBehavior,
+      force = false,
     ) => {
       const container = containerRef.current;
       if (!container || mode === "unsynced") return;
+      // While the reader is browsing, playback must not yank the view back.
+      // Explicit actions (search jump, resize, track change) pass force.
+      if (!force && performance.now() < userScrollUntil.current) return;
       const element = intermissionId
         ? intermissionRefs.current.get(intermissionId)
         : lineRefs.current[index >= 0 ? index : 0];
@@ -224,9 +232,44 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
       );
       // Native smooth scroll can emit sub-pixel repeats; ignore no-op writes.
       if (Math.abs(container.scrollTop - top) < 1) return;
+      programmaticScrollUntil.current = performance.now() + 1_200;
       container.scrollTo({ top, behavior });
     },
     [mode],
+  );
+
+  /**
+   * User scroll pauses auto-centering and removes the distance blur so the
+   * rows being read stay crisp. After the pause the active row is revealed
+   * again, matching the reference player's browse-then-resume behavior.
+   */
+  const handleUserScroll = useCallback(() => {
+    if (performance.now() < programmaticScrollUntil.current) return;
+    userScrollUntil.current = performance.now() + 2_500;
+    setUserBrowsing(true);
+    if (browsingTimer.current !== null) {
+      window.clearTimeout(browsingTimer.current);
+    }
+    browsingTimer.current = window.setTimeout(() => {
+      browsingTimer.current = null;
+      userScrollUntil.current = 0;
+      setUserBrowsing(false);
+      centerActiveRow(
+        activeIndexRef.current,
+        activeIntermissionIdRef.current,
+        "smooth",
+      );
+    }, 2_500);
+  }, [centerActiveRow]);
+
+  useEffect(
+    () => () => {
+      if (browsingTimer.current !== null) {
+        window.clearTimeout(browsingTimer.current);
+        browsingTimer.current = null;
+      }
+    },
+    [],
   );
 
   // Global lyrics search hands the viewer a line to reveal. Synced results
@@ -274,7 +317,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
       // again makes the audio jump twice for no reason.
       const alreadyAtLine = Boolean(lyricsFocus.startedAtLine) && matchedByTime;
       if (!alreadyAtLine && line && line.time > 0) seek(line.time);
-      requestAnimationFrame(() => centerActiveRow(index, null, "smooth"));
+      requestAnimationFrame(() => centerActiveRow(index, null, "smooth", true));
     }
 
     clearLyricsFocus();
@@ -368,6 +411,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
       activeIndexRef.current,
       activeIntermissionIdRef.current,
       "auto",
+      true,
     );
   }, [
     displayLines,
@@ -415,6 +459,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
         activeIndexRef.current,
         activeIntermissionIdRef.current,
         "auto",
+        true,
       );
     });
     return () => {
@@ -604,6 +649,8 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
       <div
         ref={containerRef}
         className="lyrics-scroll lyrics-size-context relative h-full overflow-y-auto overflow-x-hidden"
+        data-user-scrolling={userBrowsing ? "true" : undefined}
+        onScroll={handleUserScroll}
         style={{
           ...themeVars,
           opacity,
@@ -661,7 +708,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
                 innerRef={setLineRef}
                 align={align}
                 animated={animated}
-                fadeBlur={fadeBlur}
+                fadeBlur={fadeBlur && !userBrowsing}
                 searchQuery={searchOpen ? query : undefined}
               />
             );
