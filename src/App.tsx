@@ -524,9 +524,10 @@ export default function App() {
         });
 
       for (const task of payload.completed) {
+        const quality = task.mode === "best" ? "best available" : "FLAC";
         useToastStore.getState().push({
           kind: "success",
-          title: `✓ Downloaded: ${task.artist} - ${task.title} (FLAC)`,
+          title: `✓ Downloaded: ${task.artist} - ${task.title} (${quality})`,
           description: task.message ?? task.source ?? undefined,
         });
       }

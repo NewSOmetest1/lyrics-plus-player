@@ -35,8 +35,9 @@ Screenshots use the built-in demo library from the browser preview.
   client (or the signed-in web profile), shows the last 28 days of releases,
   plays 30-second previews and marks unread releases with sidebar/card badges.
 - **External lossless downloader** — queue missing tracks, watch live progress,
-  cancel tasks and get an automatic library rescan when a batch finishes. The
-  engine is an external Python script, so you can plug in a custom downloader
+  cancel tasks and get an automatic library rescan when a batch finishes. Tries
+  FLAC sources first and falls back to the best quality a source can provide.
+  The engine is an external Python script, so you can plug in a custom downloader
   for the sources you use.
 - **Listening stats** — all-time totals (including files no longer in the
   library), top artists and tracks, a 53-week listening heatmap with daily

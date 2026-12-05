@@ -386,9 +386,13 @@ export type DownloadTaskStatus =
   | "cancelled"
   | "duplicate";
 
+/** FLAC-first pass, or the automatic best-available fallback pass. */
+export type DownloadMode = "flac" | "best";
+
 export type DownloadStage =
   | "queued"
   | "flac"
+  | "best"
   | "mornye"
   | "soulseek"
   | "deezer"
@@ -417,6 +421,7 @@ export interface DownloadTask {
   album: string;
   coverUrl: string | null;
   spotifyUrl: string;
+  mode: DownloadMode;
   status: DownloadTaskStatus;
   stage: DownloadStage;
   source: string | null;
