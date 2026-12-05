@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   promises as fs,
+  readFileSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -30,8 +31,22 @@ const SOULSEEK_PERCENT = /(\d+(?:\.\d+)?)\s*%/;
 const SOULSEEK_SPEED = /(\d+(?:\.\d+)?)\s*KiB\/s/i;
 const SOULSEEK_SIZE = /(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*MiB/i;
 
+// Every download button in the UI says FLAC, so the script must never accept
+// a lossy fallback. Mornye v5 added this flag; a script without it cannot
+// honour the button, and the batch fails loudly instead of saving an MP3.
+const FLAC_ONLY_FLAG = "--retry-non-flac";
+
+function scriptSupportsFlacOnly(scriptPath: string): boolean {
+  try {
+    return readFileSync(scriptPath, "utf8").includes(FLAC_ONLY_FLAG);
+  } catch {
+    return false;
+  }
+}
+
 const STAGE_PERCENT: Record<DownloadStage, number> = {
   queued: 0,
+  flac: 8,
   mornye: 12,
   soulseek: 24,
   deezer: 48,
@@ -392,6 +407,13 @@ export class DownloadManager {
       );
       return;
     }
+    if (!scriptSupportsFlacOnly(settings.scriptPath)) {
+      this.failBatch(
+        batch,
+        "Downloader script has no FLAC-only mode (--retry-non-flac). Update it in Settings → Downloader.",
+      );
+      return;
+    }
     const scriptDir = path.dirname(settings.scriptPath);
     mkdirSync(this.options.userDataDir, { recursive: true });
     const linksFile = path.join(
@@ -424,7 +446,7 @@ export class DownloadManager {
     try {
       child = spawn(
         settings.pythonPath,
-        [settings.scriptPath, linksFile],
+        [settings.scriptPath, linksFile, FLAC_ONLY_FLAG],
         {
           cwd: scriptDir,
           env,
@@ -488,8 +510,8 @@ export class DownloadManager {
         batch.tasks.find((item) => item.status === "queued");
       if (task) {
         task.status = "downloading";
-        task.stage = "queued";
-        task.percent = Math.max(task.percent, 1);
+        task.stage = "flac";
+        task.percent = Math.max(task.percent, STAGE_PERCENT.flac);
         task.startedAt = Date.now();
         task.message = null;
         batch.currentTaskId = task.id;
@@ -516,6 +538,32 @@ export class DownloadManager {
     }
     if (/Неожиданная ошибка/i.test(trimmed)) {
       this.failTask(current, "Downloader error: unexpected exception");
+      return;
+    }
+
+    // FLAC-only mode. The script exits 0 even when a track is skipped, so
+    // these markers are the only signal that the task must not be counted as
+    // downloaded.
+    if (/⛔\s*FLAC не найден\s*—\s*lossy не скачиваю/i.test(trimmed)) {
+      this.failTask(current, "No FLAC found — lossy fallback disabled");
+      return;
+    }
+    if (/⛔\s*FLAC не найден\s*—\s*оставляю старый non-FLAC/i.test(trimmed)) {
+      this.failTask(current, "No FLAC found — existing lossy copy kept");
+      return;
+    }
+    if (/🔁\s*\[(?:История|Диск)\].*—\s*ищу FLAC/i.test(trimmed)) {
+      this.setStage(current, "flac");
+      current.message = "Lossy copy found — searching FLAC";
+      return;
+    }
+    if (/♻️\s*Retry:.*не FLAC.*в корзину/i.test(trimmed)) {
+      this.setStage(current, "flac");
+      current.message = "Lossy source rejected — searching FLAC";
+      return;
+    }
+    if (/⬆️\s*Новый FLAC лучше старой non-FLAC/i.test(trimmed)) {
+      current.message = "Upgraded lossy copy to FLAC";
       return;
     }
 
@@ -603,6 +651,9 @@ export class DownloadManager {
   }
 
   private setStage(task: DownloadTask, stage: DownloadStage): void {
+    // Status text belongs to the current stage; without this a transient
+    // "searching FLAC" note would survive into the completed task.
+    if (task.stage !== stage) task.message = null;
     task.stage = stage;
     task.source = stageToSource(stage) ?? task.source;
     task.percent = Math.max(task.percent, STAGE_PERCENT[stage]);

@@ -17,6 +17,7 @@ const EASE = [0.2, 0, 0, 1] as const;
 
 const STAGE_LABEL: Record<DownloadStage, string> = {
   queued: "Waiting in queue",
+  flac: "FLAC only",
   mornye: "Lossless source",
   soulseek: "P2P source",
   deezer: "Deezer",

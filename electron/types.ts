@@ -388,6 +388,7 @@ export type DownloadTaskStatus =
 
 export type DownloadStage =
   | "queued"
+  | "flac"
   | "mornye"
   | "soulseek"
   | "deezer"
