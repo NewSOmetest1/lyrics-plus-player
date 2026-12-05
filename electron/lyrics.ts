@@ -2378,7 +2378,12 @@ export async function resolveStreamLyrics(
 /* Provider diagnostics (Settings → Test Connection + scripts/test-providers) */
 /* ------------------------------------------------------------------------- */
 
-export type TestProviderId = "lrclib" | "spotify" | "apple" | "musixmatch";
+export type TestProviderId =
+  | "lrclib"
+  | "spotify"
+  | "apple"
+  | "musixmatch"
+  | "genius";
 
 export interface ProviderTestResult {
   provider: TestProviderId;
@@ -2594,6 +2599,67 @@ async function testApple(store: LibraryStore): Promise<ProviderTestResult> {
   }
 }
 
+async function testGenius(): Promise<ProviderTestResult> {
+  const result = resultBase("genius");
+  try {
+    const track = diagnosticsTrack();
+    const songs = await geniusSearchCandidates(track);
+    if (songs.length === 0) {
+      result.status = 404;
+      result.statusText = statusText(404);
+      result.message =
+        "Genius search returned no results (or Cloudflare blocked the request).";
+      return result;
+    }
+
+    const song = selectGeniusSong(songs, track.title, track.artist);
+    if (!song) {
+      result.status = 404;
+      result.statusText = statusText(404);
+      result.message =
+        "Genius results did not match the title and artist exactly.";
+      return result;
+    }
+
+    const url = geniusSongUrl(song);
+    if (!url) {
+      result.status = 404;
+      result.statusText = statusText(404);
+      result.message = "Genius returned a song without a valid lyrics page.";
+      return result;
+    }
+
+    const response = await net.fetch(url, {
+      headers: GENIUS_PAGE_HEADERS,
+      signal: AbortSignal.timeout(12_000),
+      redirect: "follow",
+    });
+    result.status = response.status;
+    result.statusText = statusText(response.status);
+    if (!response.ok) {
+      result.message = `Genius page returned ${result.statusText}`;
+      return result;
+    }
+
+    const content = parseGeniusLyrics(await response.text());
+    if (!content) {
+      result.message = "Genius page loaded but no lyrics container was found.";
+      return result;
+    }
+
+    result.ok = true;
+    result.lines = content.split(/\r?\n/).filter((line) => line.trim()).length;
+    result.synced = false;
+    result.syncType = "Plain";
+    result.sample = sampleLines(content);
+    result.message = `Genius found ${result.lines} lines of plain text`;
+    return result;
+  } catch (error) {
+    result.message = `Network error: ${error instanceof Error ? error.message : String(error)}`;
+    return result;
+  }
+}
+
 async function testMusixmatch(store: LibraryStore): Promise<ProviderTestResult> {
   const result = resultBase("musixmatch");
   try {
@@ -2646,6 +2712,8 @@ export async function testProvider(
       return testApple(store);
     case "musixmatch":
       return testMusixmatch(store);
+    case "genius":
+      return testGenius();
     default:
       throw new Error(`Unknown provider: ${String(provider)}`);
   }

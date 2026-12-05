@@ -111,7 +111,7 @@ const SYNC_MODE_META: Record<LyricsMode, { name: string; description: string }> 
 };
 
 async function runProviderTest(
-  provider: "lrclib" | "spotify" | "apple" | "musixmatch",
+  provider: "lrclib" | "spotify" | "apple" | "musixmatch" | "genius",
 ): Promise<ProviderTestResult | null> {
   const meta = PROVIDER_META[provider];
   try {
@@ -148,7 +148,7 @@ function TestProviderButton({
   onTest,
   label = "Test",
 }: {
-  provider: "lrclib" | "spotify" | "apple" | "musixmatch";
+  provider: "lrclib" | "spotify" | "apple" | "musixmatch" | "genius";
   busy: boolean;
   result?: "success" | "error" | null;
   onTest: () => void;
@@ -686,7 +686,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   };
 
   const testProviderById = async (provider: ProviderId) => {
-    if (provider === "embedded" || provider === "genius") return;
+    if (provider === "embedded") return;
     if (!isDesktop) {
       useToastStore.getState().push({
         kind: "info",
@@ -1523,15 +1523,14 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                               {meta.description}
                             </p>
                           </div>
-                          {provider.id !== "embedded" &&
-                            provider.id !== "genius" && (
-                              <TestProviderButton
-                                provider={provider.id}
-                                busy={testingProvider === provider.id}
-                                result={testResults[provider.id]}
-                                onTest={() => void testProviderById(provider.id)}
-                              />
-                            )}
+                          {provider.id !== "embedded" && (
+                            <TestProviderButton
+                              provider={provider.id}
+                              busy={testingProvider === provider.id}
+                              result={testResults[provider.id]}
+                              onTest={() => void testProviderById(provider.id)}
+                            />
+                          )}
                           <div className="flex shrink-0 flex-col">
                             <button
                               type="button"
