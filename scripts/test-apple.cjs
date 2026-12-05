@@ -140,6 +140,20 @@ function runFixtures() {
       null,
   );
 
+  console.log(paint("\nQuery normalization", "bold"));
+  check(
+    "producer credit is stripped",
+    utils.appleQueryTitle("Цунами - prod. by TheMarkuz") === "Цунами",
+  );
+  check(
+    "remix suffix is stripped",
+    utils.appleQueryTitle("Tsvety - Opium Remix") === "Tsvety",
+  );
+  check(
+    "decomposed Cyrillic matches precomposed",
+    utils.normalizeForMatch("ПЬЕ\u0308Т") === utils.normalizeForMatch("ПЬЁТ"),
+  );
+
   console.log(paint("\nTTML fallback", "bold"));
   const ttml =
     '<tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>' +
@@ -181,7 +195,7 @@ async function runNetwork() {
   };
 
   const id = await utils.resolveAppleTrackId(track, store);
-  check("iTunes Search resolves the catalog id", Boolean(id), `id ${id}`);
+  check("catalog search resolves the catalog id", Boolean(id), `id ${id}`);
   if (!id) return;
 
   const content = await utils.fetchAppleLyricsById(id);
@@ -196,6 +210,47 @@ async function runNetwork() {
     "second lookup uses the cached id",
     (await utils.resolveAppleTrackId(track, store)) === id,
   );
+
+  console.log(paint("\nCyrillic catalogue fallback", "bold"));
+  const token = await utils.scrapeAppleDeveloperToken(store);
+  check(
+    "web-player developer token is scraped",
+    typeof token === "string" && token.length > 100,
+  );
+  const rows = await utils.appleAmpSearchTracks(
+    "CUPSIZE люби меня алина",
+    store,
+  );
+  check(
+    "amp-api finds a Cyrillic song",
+    rows.some((row) => row.trackId && row.trackName),
+    `${rows.length} results`,
+  );
+  const cyrillicTrack = {
+    id: 2,
+    path: "",
+    title: "люби меня, алина",
+    artist: "CUPSIZE",
+    album: "",
+    albumArtist: null,
+    durationMs: 97034,
+  };
+  const cyrillicId = await utils.resolveAppleTrackId(cyrillicTrack, store);
+  check(
+    "amp-api resolves a Cyrillic title",
+    Boolean(cyrillicId),
+    `id ${cyrillicId}`,
+  );
+  if (cyrillicId) {
+    const cyrillicContent = await utils.fetchAppleLyricsById(cyrillicId);
+    check(
+      "Cyrillic track has timed lyrics",
+      typeof cyrillicContent === "string" && cyrillicContent.includes("["),
+      cyrillicContent
+        ? `${cyrillicContent.split(/\r?\n/).length} lines`
+        : "no output",
+    );
+  }
 
   console.log(paint("\nProvider pipeline", "bold"));
   const { resolveLyrics } = require(BUNDLE);

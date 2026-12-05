@@ -172,10 +172,13 @@ export function cleanTrackTitle(title: string, artist = ""): CleanTrack {
 }
 
 export function normalizeForMatch(value: string): string {
-  return cleanTrackTitle(value)
-    .title.toLowerCase()
+  // Decompose before cleanTrackTitle's punctuation filter. Otherwise a
+  // combining accent becomes a space and splits the word ("пье т" vs "пьет").
+  const decomposed = value
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]+/g, "")
+    .replace(/[\u0300-\u036f]+/g, "");
+  return cleanTrackTitle(decomposed)
+    .title.toLowerCase()
     // Keep letters and digits from every script (Cyrillic titles included).
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
@@ -785,6 +788,11 @@ const APPLE_PROXY_URL = "https://lyrics.paxsenix.org/apple-music/lyrics";
 const APPLE_ID_SETTING = "apple_track_ids";
 const APPLE_ID_CACHE_LIMIT = 500;
 const APPLE_MISS_TTL = 6 * 60 * 60 * 1000;
+const APPLE_WEB_BROWSE = "https://music.apple.com/us/browse";
+const APPLE_TOKEN_SETTING = "apple_developer_token";
+const APPLE_TOKEN_MARGIN = 6 * 60 * 60 * 1000;
+const APPLE_JWT_PATTERN =
+  /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/g;
 
 const APPLE_VARIANT_PATTERN =
   /\b(?:remix|re-mix|live|instrumental|karaoke|cover|acoustic|demo|edit|mix|version|remaster(?:ed)?|sped\s*up|slowed|reverb|nightcore|8d|orchestral|piano|guitar|unplugged|a\s*cappella|deluxe|bonus|explicit|clean|radio|extended)\b/i;
@@ -801,6 +809,28 @@ function appleHasVariant(title: string): boolean {
     if (APPLE_VARIANT_PATTERN.test(tag)) return true;
   }
   return false;
+}
+
+/**
+ * Search engines index the base song name, not the producer credit or the
+ * remix suffix. Strip those from the query only; matching still uses the full
+ * cleaned title so a wrong version cannot slip through.
+ */
+function appleQueryTitle(title: string): string {
+  const stripped = title
+    .replace(/\s*[([{]\s*prod\.?\s*(?:by\s+)?[^)\]}]*[)\]}]/gi, " ")
+    .replace(/\s*[-–]\s*prod\.?\s*(?:by\s+)?.*$/i, " ")
+    .replace(
+      /\s*[([{][^)\]}]*\b(?:remix|sped\s*up|speed\s*up|slowed|reverb|nightcore|hardstyle)\b[^)\]}]*[)\]}]/gi,
+      " ",
+    )
+    .replace(
+      /\s*[-–]\s*[^-–]*\b(?:remix|sped\s*up|speed\s*up|slowed|reverb|nightcore|hardstyle)\b.*$/i,
+      " ",
+    )
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return stripped || title;
 }
 
 interface AppleSearchTrack {
@@ -917,6 +947,245 @@ async function appleSearchTracks(query: string): Promise<AppleSearchTrack[]> {
   }
 }
 
+/* ------------------------------------------------------------------------- */
+/* Apple catalog search fallback (amp-api, public web-player token)           */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * The free iTunes Search API misses a lot of non-Latin catalogue entries. The
+ * web player itself talks to amp-api with a long-lived developer token baked
+ * into its public JS bundle. That token needs no Apple Developer account and
+ * no subscription; it only authorizes catalogue metadata, which is exactly
+ * what we need here. Lyrics still come from the free Lyrically proxy.
+ */
+
+function decodeJwtExpiry(token: string): number | null {
+  const payload = token.split(".")[1];
+  if (!payload) return null;
+  try {
+    const json = Buffer.from(
+      payload.replace(/-/g, "+").replace(/_/g, "/"),
+      "base64",
+    ).toString("utf8");
+    const parsed = JSON.parse(json) as { exp?: number; iss?: string };
+    if (typeof parsed.exp !== "number") return null;
+    return parsed.exp * 1000;
+  } catch {
+    return null;
+  }
+}
+
+function decodeJwtIssuer(token: string): string | null {
+  const payload = token.split(".")[1];
+  if (!payload) return null;
+  try {
+    const json = Buffer.from(
+      payload.replace(/-/g, "+").replace(/_/g, "/"),
+      "base64",
+    ).toString("utf8");
+    const parsed = JSON.parse(json) as { iss?: string };
+    return typeof parsed.iss === "string" ? parsed.iss : null;
+  } catch {
+    return null;
+  }
+}
+
+function cachedAppleToken(store: LibraryStore): string | null {
+  const raw = store.getSetting(APPLE_TOKEN_SETTING);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number };
+    if (
+      typeof parsed.token === "string" &&
+      typeof parsed.expiresAt === "number" &&
+      parsed.expiresAt > Date.now() + APPLE_TOKEN_MARGIN
+    ) {
+      return parsed.token;
+    }
+  } catch {
+    // Corrupt cache; fall through to a fresh scrape.
+  }
+  return null;
+}
+
+function storeAppleToken(
+  store: LibraryStore,
+  token: string,
+  expiresAt: number,
+): void {
+  try {
+    store.setSetting(
+      APPLE_TOKEN_SETTING,
+      JSON.stringify({ token, expiresAt }),
+    );
+  } catch (error) {
+    console.warn("[lyrics] could not persist Apple token:", error);
+  }
+}
+
+async function scrapeAppleDeveloperToken(
+  store: LibraryStore,
+): Promise<string | null> {
+  const cached = cachedAppleToken(store);
+  if (cached) return cached;
+
+  try {
+    const page = await net.fetch(APPLE_WEB_BROWSE, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "text/html",
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!page.ok) {
+      console.warn(`[lyrics] Apple web page HTTP ${page.status}`);
+      return null;
+    }
+    const html = await page.text();
+    const scripts = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)]
+      .map((match) => match[1])
+      .filter((src) => src.includes("/assets/"))
+      .slice(0, 4);
+
+    for (const src of scripts) {
+      const url = src.startsWith("http") ? src : `https://music.apple.com${src}`;
+      try {
+        const asset = await net.fetch(url, {
+          headers: {
+            "User-Agent": USER_AGENT,
+            Accept: "text/javascript",
+          },
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!asset.ok) continue;
+        const js = await asset.text();
+        const tokens = [...new Set(js.match(APPLE_JWT_PATTERN) ?? [])];
+        const valid = tokens
+          .map((token) => ({
+            token,
+            expiresAt: decodeJwtExpiry(token),
+            issuer: decodeJwtIssuer(token),
+          }))
+          .filter(
+            (item): item is { token: string; expiresAt: number; issuer: string | null } =>
+              item.expiresAt !== null &&
+              item.expiresAt > Date.now() + APPLE_TOKEN_MARGIN,
+          )
+          .sort((a, b) => {
+            const preferred =
+              Number(b.issuer === "AMPWebPlay") -
+              Number(a.issuer === "AMPWebPlay");
+            return preferred || b.expiresAt - a.expiresAt;
+          });
+
+        if (valid[0]) {
+          storeAppleToken(store, valid[0].token, valid[0].expiresAt);
+          console.info(
+            `[lyrics] Apple token refreshed, valid until ${new Date(valid[0].expiresAt).toISOString()}`,
+          );
+          return valid[0].token;
+        }
+      } catch (error) {
+        console.warn(
+          `[lyrics] Apple asset failed (${url}):`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+  } catch (error) {
+    console.warn(
+      "[lyrics] Apple token scrape failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  return null;
+}
+
+interface AppleAmpSong {
+  id?: string;
+  attributes?: {
+    name?: string;
+    artistName?: string;
+    albumName?: string;
+    durationInMillis?: number;
+  };
+}
+
+async function appleAmpSearchOnce(
+  query: string,
+  token: string,
+): Promise<{ status: number; tracks: AppleSearchTrack[] }> {
+  const url = `https://amp-api.music.apple.com/v1/catalog/us/search?${new URLSearchParams({
+    term: query,
+    types: "songs",
+    limit: "10",
+  })}`;
+  try {
+    const response = await net.fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://music.apple.com",
+        "User-Agent": USER_AGENT,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) return { status: response.status, tracks: [] };
+    const payload = (await response.json()) as {
+      results?: { songs?: { data?: AppleAmpSong[] } };
+    };
+    const rows = payload.results?.songs?.data ?? [];
+    return {
+      status: response.status,
+      tracks: rows
+        .filter((row) => row.id)
+        .map((row) => ({
+          trackId: Number(row.id),
+          trackName: row.attributes?.name,
+          artistName: row.attributes?.artistName,
+          collectionName: row.attributes?.albumName,
+          trackTimeMillis: row.attributes?.durationInMillis,
+          kind: "song",
+        })),
+    };
+  } catch (error) {
+    console.warn(
+      "[lyrics] Apple amp search failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    return { status: 0, tracks: [] };
+  }
+}
+
+async function appleAmpSearchTracks(
+  query: string,
+  store: LibraryStore,
+): Promise<AppleSearchTrack[]> {
+  let token = await scrapeAppleDeveloperToken(store);
+  if (!token) return [];
+
+  let attempt = await appleAmpSearchOnce(query, token);
+  if (attempt.status === 401 || attempt.status === 403) {
+    // The cached token was revoked or rotated; drop it and scrape once more.
+    try {
+      store.setSetting(APPLE_TOKEN_SETTING, "");
+    } catch {
+      // Ignore; the scrape below overwrites the value anyway.
+    }
+    token = await scrapeAppleDeveloperToken(store);
+    if (!token) return [];
+    attempt = await appleAmpSearchOnce(query, token);
+  }
+  if (attempt.status === 429) {
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    attempt = await appleAmpSearchOnce(query, token);
+  }
+  if (attempt.status !== 200) {
+    console.warn(`[lyrics] Apple amp search HTTP ${attempt.status}`);
+  }
+  return attempt.tracks;
+}
+
 /**
  * iTunes Search returns covers and remasters next to the album version. Match
  * the cleaned title, the artist and (when known) the duration, and reject
@@ -989,12 +1258,28 @@ async function resolveAppleTrackId(
 
   const cleaned = cleanTrackTitle(track.title, track.artist);
   const artist = cleaned.artist || track.artist;
-  const title = cleaned.title || track.title;
+  const title = appleQueryTitle(cleaned.title || track.title);
   const queries = [
     [artist, title].filter(Boolean).join(" ").trim(),
     [title, artist].filter(Boolean).join(" ").trim(),
   ].filter(Boolean);
 
+  // The web player's catalogue search is the better index: it handles
+  // non-Latin titles and local storefronts, while iTunes Search is US-only.
+  for (const query of queries) {
+    const candidates = await appleAmpSearchTracks(query, store);
+    const match = selectAppleTrack(candidates, track);
+    if (match?.trackId) {
+      const id = String(match.trackId);
+      cacheAppleTrackId(store, key, id);
+      console.info(
+        `[lyrics] Apple match: ${artist} — ${title} -> ${id} (${match.trackName ?? "?"})`,
+      );
+      return id;
+    }
+  }
+
+  // Fallback for the rare case when the web-player token cannot be scraped.
   for (const query of queries) {
     const candidates = await appleSearchTracks(query);
     const match = selectAppleTrack(candidates, track);
@@ -1002,7 +1287,7 @@ async function resolveAppleTrackId(
       const id = String(match.trackId);
       cacheAppleTrackId(store, key, id);
       console.info(
-        `[lyrics] Apple match: ${artist} — ${title} -> ${id} (${match.trackName ?? "?"})`,
+        `[lyrics] Apple match (iTunes): ${artist} — ${title} -> ${id} (${match.trackName ?? "?"})`,
       );
       return id;
     }
@@ -1130,15 +1415,30 @@ function appleTtmlToLrc(ttml: string): string | null {
 
 async function fetchAppleLyricsById(id: string): Promise<string | null> {
   const url = `${APPLE_PROXY_URL}?${new URLSearchParams({ id, v: "2" })}`;
-  const response = await net.fetch(url, {
-    headers: {
-      "User-Agent": USER_AGENT,
-      Accept: "application/json",
-    },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) {
-    console.warn(`[lyrics] Apple proxy HTTP ${response.status}`);
+  let response: Response | null = null;
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      response = await net.fetch(url, {
+        headers: {
+          "User-Agent": USER_AGENT,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (response.status !== 429 && response.status < 500) break;
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+      }
+    }
+  } catch (error) {
+    console.warn(
+      "[lyrics] Apple proxy failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    return null;
+  }
+  if (!response || !response.ok) {
+    console.warn(`[lyrics] Apple proxy HTTP ${response?.status ?? "?"}`);
     return null;
   }
 
@@ -2366,5 +2666,9 @@ export const appleTestUtils = {
   appleTtmlToLrc,
   fetchAppleLyricsById,
   resolveAppleTrackId,
+  scrapeAppleDeveloperToken,
+  appleAmpSearchTracks,
+  appleQueryTitle,
+  normalizeForMatch,
 };
 
