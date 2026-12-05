@@ -40,6 +40,23 @@ function isSynced(content: string): boolean {
   return LRC_PATTERN.test(content);
 }
 
+/**
+ * A single timestamp repeated on every line (usually `<00:00.00>` from a
+ * broken tag) matches the LRC pattern but cannot drive playback. Require at
+ * least two distinct timestamps before treating content as synced.
+ */
+function isUsableSynced(content: string): boolean {
+  if (!isSynced(content)) return false;
+  const seen = new Set<string>();
+  for (const match of content.matchAll(
+    /\[(\d{1,3}:\d{2}(?:[.:]\d{1,3})?)\]/g,
+  )) {
+    seen.add(match[1]);
+    if (seen.size >= 2) return true;
+  }
+  return false;
+}
+
 function buildPayload(
   trackId: number,
   source: string,
@@ -49,7 +66,7 @@ function buildPayload(
   return {
     trackId,
     source,
-    synced: !instrumental && isSynced(content),
+    synced: !instrumental && isUsableSynced(content),
     content,
     lineCount: instrumental
       ? 0
@@ -61,7 +78,7 @@ function buildPayload(
 function cache(store: LibraryStore, track: TrackRecord, source: string, content: string): void {
   const entry: CachedLyrics = {
     source,
-    synced: isSynced(content),
+    synced: isUsableSynced(content),
     content,
     fetchedAt: Date.now(),
   };
@@ -113,14 +130,60 @@ function syncedTagToLrc(syncText: Array<{ text: string; timestamp?: number }>): 
   return lines.length > 0 ? lines.join("\n") : null;
 }
 
+function distinctSyncTimestamps(
+  lines: Array<{ timestamp?: number }>,
+): number {
+  const seen = new Set<number>();
+  for (const line of lines) {
+    if (typeof line.timestamp === "number" && Number.isFinite(line.timestamp)) {
+      seen.add(Math.max(0, line.timestamp));
+    }
+  }
+  return seen.size;
+}
+
+function distinctLrcTimestamps(content: string): number {
+  const seen = new Set<string>();
+  for (const match of content.matchAll(
+    /\[(\d{1,3}:\d{2}(?:[.:]\d{1,3})?)\]/g,
+  )) {
+    seen.add(match[1]);
+    if (seen.size >= 2) return 2;
+  }
+  return seen.size;
+}
+
+/** Keep the words, drop LRC metadata and broken per-line/word timestamps. */
+function stripLyricMarkup(value: string): string {
+  return value
+    .replace(/^\s*\[(?:ti|ar|al|by|offset|re|ve|length):[^\]]*\]\s*$/gim, "")
+    .replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, "")
+    .replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
 async function embeddedLyrics(filePath: string): Promise<string | null> {
   try {
     const metadata = await parseFile(filePath, { duration: false, skipCovers: true });
     const tags = metadata.common.lyrics ?? [];
     for (const tag of tags) {
-      const synced = syncedTagToLrc(tag.syncText ?? []);
-      if (synced) return synced;
-      if (tag.text?.trim()) return tag.text.trim();
+      const syncText = tag.syncText ?? [];
+      // Some taggers write every line at 00:00.00. The words are still
+      // readable, but the sync map is unusable, so keep it as plain text and
+      // let the online providers supply a timed version.
+      if (syncText.length > 0 && distinctSyncTimestamps(syncText) >= 2) {
+        const synced = syncedTagToLrc(syncText);
+        if (synced) return synced;
+      }
+      if (tag.text?.trim()) {
+        const text = tag.text.trim();
+        if (distinctLrcTimestamps(text) >= 2) return text;
+        const plain = stripLyricMarkup(text);
+        if (plain) return plain;
+      }
     }
     return null;
   } catch {
@@ -2258,7 +2321,11 @@ export async function resolveLyrics(
 ): Promise<LyricsPayload> {
   if (!force) {
     const cached = store.getLyrics(track.id);
-    const best = cached.find((item) => item.synced) ?? cached[0];
+    // Ignore legacy cache entries whose "synced" flag came from a single
+    // repeated timestamp; they would freeze the whole lyric at 00:00.
+    const best =
+      cached.find((item) => isUsableSynced(item.content)) ??
+      cached.find((item) => !item.synced);
     if (best) return buildPayload(track.id, "cache", best.content);
   }
 
