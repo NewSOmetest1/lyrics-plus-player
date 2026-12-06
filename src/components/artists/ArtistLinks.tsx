@@ -1,6 +1,5 @@
 import { Fragment } from "react";
 
-import { cn } from "@/lib/cn";
 import { splitArtistNames } from "@/lib/artists";
 import { usePlayerStore } from "@/store/playerStore";
 
@@ -18,7 +17,7 @@ export function ArtistLinks({ artistString, className }: ArtistLinksProps) {
   if (artists.length === 0) return null;
 
   return (
-    <span className={cn("inline", className)}>
+    <span className={className}>
       {artists.map((artist, index) => (
         <Fragment key={`${artist}-${index}`}>
           {index > 0 && ", "}

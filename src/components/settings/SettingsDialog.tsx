@@ -50,6 +50,7 @@ import { useToastStore } from "@/store/toastStore";
 import { useLucidSettingsStore } from "@/store/lucidSettingsStore";
 import { useSpotifyLikedStore } from "@/store/spotifyLikedStore";
 import { SpotifyAuthCard } from "@/components/settings/SpotifyAuthCard";
+import { DiscoverEnginesCard } from "@/components/settings/DiscoverEnginesCard";
 import { cn } from "@/lib/cn";
 
 interface SettingsDialogProps {
@@ -1662,6 +1663,14 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       />
                     </div>
                   </div>
+                </Section>
+
+                <Section
+                  icon={<Sparkles className="h-3.5 w-3.5" />}
+                  title="Discover engines"
+                  description="Sources used to build the daily recommendation mix"
+                >
+                  <DiscoverEnginesCard open={open} />
                 </Section>
 
                 <Section

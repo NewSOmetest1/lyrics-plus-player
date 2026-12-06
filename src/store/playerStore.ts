@@ -459,6 +459,11 @@ function navigationState(entry: NavigationEntry): Partial<PlayerState> {
         ...reset,
         view: "releases",
       };
+    case "discover":
+      return {
+        ...reset,
+        view: "discover",
+      };
     case "search":
       return {
         ...reset,

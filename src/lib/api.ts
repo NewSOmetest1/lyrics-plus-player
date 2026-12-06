@@ -33,6 +33,9 @@ import type {
   TrackFileDeleteResult,
   TrackIndexClearResult,
   TrackStatsRecord,
+  DiscoverFeedbackRequest,
+  DiscoverPayload,
+  DiscoverRadioMix,
 } from "@/types";
 import {
   LIKED_PLAYLIST_DESCRIPTION,
@@ -63,6 +66,23 @@ const EMPTY_DOWNLOAD_SNAPSHOT: DownloadSnapshot = {
   activeCount: 0,
   completedCount: 0,
 };
+
+function emptyDiscoverPayload(): DiscoverPayload {
+  return {
+    version: 4,
+    generatedAt: 0,
+    expiresAt: 0,
+    engines: [],
+    warnings: ["Discover needs the Electron desktop app."],
+    anchors: [],
+    tracks: [],
+    artists: [],
+    deepCuts: [],
+    mixes: [],
+    madeForYou: [],
+    stats: { localTracks: 0, likedTracks: 0, candidates: 0 },
+  };
+}
 
 const EMPTY_SPOTIFY_LIKED: SpotifyLikedSnapshot = {
   version: 1,
@@ -1792,6 +1812,36 @@ export const backend = {
     return electronApi().invoke<SpotifyArtistSummary | null>(
       "spotify:resolveArtist",
       name,
+    );
+  },
+
+  async getDiscover(force = false): Promise<DiscoverPayload> {
+    if (!isElectron) return emptyDiscoverPayload();
+    return electronApi().invoke<DiscoverPayload>("discover:get", force);
+  },
+
+  async refreshDiscover(): Promise<DiscoverPayload> {
+    if (!isElectron) return emptyDiscoverPayload();
+    return electronApi().invoke<DiscoverPayload>("discover:refresh");
+  },
+
+  async getDiscoverRadioMix(
+    playlistId: string,
+  ): Promise<DiscoverRadioMix | null> {
+    if (!isElectron) return null;
+    return electronApi().invoke<DiscoverRadioMix | null>(
+      "discover:radio",
+      playlistId,
+    );
+  },
+
+  async sendDiscoverFeedback(
+    request: DiscoverFeedbackRequest,
+  ): Promise<DiscoverPayload> {
+    if (!isElectron) return emptyDiscoverPayload();
+    return electronApi().invoke<DiscoverPayload>(
+      "discover:feedback",
+      request,
     );
   },
 

@@ -272,6 +272,8 @@ export interface SpotifyCatalogTrack {
   spotifyUrl: string;
   /** Spotify total play count, when the partner query exposes it. */
   playcount?: number | null;
+  /** Album release date when the partner payload carries one. */
+  releaseDate?: string | null;
 }
 
 export interface SpotifySearchCatalog {
@@ -474,4 +476,146 @@ export interface CoverDownloadResult {
   height: number;
   source: string;
   bytes: number;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Discover                                                                   */
+/* ------------------------------------------------------------------------- */
+
+export type DiscoverSource =
+  | "radio"
+  | "spotify"
+  | "collab"
+  | "deep-cut"
+  | "artist-top"
+  | "stats"
+  | "liked"
+  | "recent"
+  | "library";
+
+/** One artist that shaped the taste profile. */
+export interface DiscoverAnchor {
+  name: string;
+  weight: number;
+  playSeconds: number;
+  likedTracks: number;
+  recentPlays: number;
+  trackCount: number;
+  sources: DiscoverSource[];
+}
+
+/** A scored recommendation row. */
+export interface DiscoverTrack {
+  /** Stable key used by React and the feedback file. */
+  key: string;
+  /** Spotify track id when the track came from the Spotify catalog. */
+  id: string;
+  title: string;
+  artist: string;
+  artists: string[];
+  album: string;
+  albumId: string | null;
+  coverUrl: string | null;
+  durationMs: number;
+  spotifyUrl: string;
+  playcount: number | null;
+  releaseDate: string | null;
+  reason: string;
+  sources: DiscoverSource[];
+  seedArtists: string[];
+  /** Number of independent Spotify radio/mix seeds that surfaced this track. */
+  overlapCount?: number;
+  /** Component scores, all in the 0..1 range. */
+  overlapScore: number;
+  similarityScore: number;
+  freshnessScore: number;
+  /** 1 = deep underground, 0 = mainstream. */
+  obscurityScore: number;
+  /** Neutral score; the renderer applies the Familiar/Hidden slider. */
+  score: number;
+  downloadable: boolean;
+  streamable: boolean;
+}
+
+/** One track inside a native Spotify radio mix. */
+export interface DiscoverRadioTrack {
+  id: string;
+  title: string;
+  artist: string;
+  artists: string[];
+  album: string;
+  albumId: string | null;
+  coverUrl: string | null;
+  durationMs: number;
+  spotifyUrl: string;
+  releaseDate: string | null;
+}
+
+/** Compact radio-mix card stored in the Discover cache. */
+export interface DiscoverRadioMixSummary {
+  /** Spotify playlist id. */
+  id: string;
+  name: string;
+  description: string;
+  coverUrl: string | null;
+  /** Anchor artist whose radio produced this mix. Empty for made-for-you. */
+  seedArtist: string;
+  /** Full playlist length, even when some tracks have no metadata yet. */
+  trackCount: number;
+  /** Native Spotify radio or the account's Made For You shelf. */
+  kind: "radio" | "made-for-you";
+  /** daily-mix, discover-weekly, release-radar or inspiredby-mix. */
+  format?: string;
+}
+
+/** Fully resolved radio mix returned when the user plays a card. */
+export interface DiscoverRadioMix extends DiscoverRadioMixSummary {
+  tracks: DiscoverRadioTrack[];
+}
+
+/** A new artist card shown in the horizontal recommendation rail. */
+export interface DiscoverArtist {
+  key: string;
+  id: string | null;
+  name: string;
+  imageUrl: string | null;
+  reason: string;
+  sources: DiscoverSource[];
+  seedArtists: string[];
+  similarityScore: number;
+  score: number;
+}
+
+export interface DiscoverFeedback {
+  version: 1;
+  dislikedTrackKeys: string[];
+  skippedTrackKeys: string[];
+  updatedAt: number;
+}
+
+export interface DiscoverFeedbackRequest {
+  action: "dislike" | "skip";
+  trackKey: string;
+  trackId?: string;
+  title?: string;
+  artist?: string;
+}
+
+export interface DiscoverPayload {
+  version: 4;
+  generatedAt: number;
+  expiresAt: number;
+  engines: string[];
+  warnings: string[];
+  anchors: DiscoverAnchor[];
+  tracks: DiscoverTrack[];
+  artists: DiscoverArtist[];
+  deepCuts: DiscoverTrack[];
+  mixes: DiscoverRadioMixSummary[];
+  madeForYou: DiscoverRadioMixSummary[];
+  stats: {
+    localTracks: number;
+    likedTracks: number;
+    candidates: number;
+  };
 }

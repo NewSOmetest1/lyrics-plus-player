@@ -39,6 +39,16 @@ export type {
   PreviewLookup,
   PreviewPlaybackSource,
   PreviewSourceKind,
+  DiscoverAnchor,
+  DiscoverArtist,
+  DiscoverFeedback,
+  DiscoverFeedbackRequest,
+  DiscoverPayload,
+  DiscoverRadioMix,
+  DiscoverRadioMixSummary,
+  DiscoverRadioTrack,
+  DiscoverSource,
+  DiscoverTrack,
   TrackFileDeleteResult,
   TrackIndexClearResult,
 } from "../electron/api";
@@ -60,7 +70,8 @@ export type AppView =
   | "album-detail"
   | "search"
   | "stats"
-  | "releases";
+  | "releases"
+  | "discover";
 export type LibrarySection = "tracks" | "albums" | "artists" | "playlists";
 
 export type NavigationEntry =
@@ -91,6 +102,7 @@ export type NavigationEntry =
   | { type: "karaoke" }
   | { type: "stats" }
   | { type: "releases" }
+  | { type: "discover" }
   | { type: "search"; query?: string };
 
 export type RepeatMode = "off" | "all" | "one";

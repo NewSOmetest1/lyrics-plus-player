@@ -70,6 +70,7 @@ import {
 } from "./preview";
 import { SpotifyLikedStore, fetchSpotifyProfile } from "./spotify-liked";
 import { SpotifyCatalogService } from "./spotify-catalog";
+import { RecommendationsService } from "./recommendations";
 import { ArtistCacheStore } from "./artist-cache";
 import type {
   DownloadRequest,
@@ -120,6 +121,7 @@ let trackDelays: TrackDelayStore;
 let releases: ReleasesStore;
 let spotifyLiked: SpotifyLikedStore;
 let spotifyCatalog: SpotifyCatalogService;
+let recommendations: RecommendationsService;
 let artistCache: ArtistCacheStore;
 let downloads: DownloadManager;
 
@@ -800,6 +802,21 @@ function registerIpc(): void {
     return spotifyCatalog.resolveArtist(name);
   });
 
+  ipcMain.handle("discover:get", async (_event, force: unknown) => {
+    return recommendations.get(force === true);
+  });
+
+  ipcMain.handle("discover:refresh", () => recommendations.refresh());
+
+  ipcMain.handle("discover:feedback", (_event, payload: unknown) => {
+    return recommendations.recordFeedback(payload);
+  });
+
+  ipcMain.handle("discover:radio", async (_event, playlistId: unknown) => {
+    if (typeof playlistId !== "string" || !playlistId.trim()) return null;
+    return recommendations.getRadioMix(playlistId);
+  });
+
   ipcMain.handle("releases:get", async () => {
     const status = await spotifyStatusPayload();
     return releases.getFeed(status.authenticated);
@@ -1063,6 +1080,13 @@ app.whenReady().then(async () => {
     artistCache,
   );
   stats = new StatsStore(path.join(userData, "stats.json"));
+  recommendations = new RecommendationsService({
+    store,
+    playlists,
+    stats,
+    spotify: spotifyCatalog,
+    userDataDir: userData,
+  });
   trackDelays = new TrackDelayStore(path.join(userData, "track-delays.json"));
   releases = new ReleasesStore(
     path.join(userData, "followed-artists.json"),
@@ -1147,5 +1171,6 @@ app.on("before-quit", (event) => {
   downloads?.dispose();
   releases?.dispose();
   spotifyCatalog?.dispose();
+  recommendations?.dispose();
   destroyDiscordRpc();
 });

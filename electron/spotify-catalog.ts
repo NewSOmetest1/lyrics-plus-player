@@ -107,8 +107,15 @@ interface PartnerEntity {
     uri?: string;
     name?: string;
     coverArt?: { sources?: ImageSource[] };
+    date?: { isoString?: string; precision?: string; year?: number };
   };
   coverArt?: { sources?: ImageSource[] };
+  relatedContent?: {
+    relatedArtists?: {
+      totalCount?: number;
+      items?: PartnerEntity[];
+    };
+  };
   date?: { isoString?: string; precision?: string; year?: number };
   tracks?: {
     totalCount?: number;
@@ -152,6 +159,109 @@ interface PartnerSearchData {
 
 interface PartnerArtistData {
   artistUnion?: PartnerEntity;
+}
+
+/** Compact artist overview used by the Discover graph. */
+export interface SpotifyDiscoverArtist {
+  artist: SpotifyArtistSummary | null;
+  topTracks: SpotifyCatalogTrack[];
+  related: SpotifyArtistSummary[];
+}
+
+/** One track inside a native Spotify radio/mix playlist. */
+export interface SpotifyRadioTrack {
+  id: string;
+  title: string;
+  artist: string;
+  artists: string[];
+  durationMs: number;
+  releaseDate: string | null;
+  /** Filled by on-demand playlist resolution; absent on generation rows. */
+  album?: string;
+  albumId?: string | null;
+  coverUrl?: string | null;
+  /** Zero-based position in the mix, used as a tie-breaker. */
+  position: number;
+}
+
+/** Native Spotify "inspired by" radio playlist for a track or artist seed. */
+export interface SpotifyRadioMix {
+  playlistId: string;
+  name: string;
+  description: string;
+  coverUrl: string | null;
+  tracks: SpotifyRadioTrack[];
+}
+
+/** One card from the signed-in web player's "Made For You" shelf. */
+export interface SpotifyMadeForYouMix {
+  playlistId: string;
+  name: string;
+  description: string;
+  coverUrl: string | null;
+  /** daily-mix, discover-weekly or release-radar. */
+  format: string;
+  trackCount: number;
+}
+
+interface PartnerHomeFeed {
+  home?: {
+    sectionContainer?: {
+      sections?: {
+        items?: Array<{
+          sectionItems?: {
+            items?: Array<{
+              content?: {
+                data?: {
+                  __typename?: string;
+                  uri?: string;
+                  name?: string;
+                  description?: string;
+                  format?: string;
+                  images?: {
+                    items?: Array<{ sources?: ImageSource[] }>;
+                  };
+                  content?: { totalCount?: number };
+                };
+              };
+            }>;
+          };
+        }>;
+      };
+    };
+  };
+}
+
+interface EmbedEntity {
+  id?: string;
+  name?: string;
+  title?: string;
+  subtitle?: string;
+  artists?: Array<{ name?: string }>;
+  releaseDate?: { isoString?: string };
+  duration?: number;
+  coverArt?: { sources?: ImageSource[] };
+  visualIdentity?: {
+    image?: Array<{ url?: string; maxHeight?: number; maxWidth?: number }>;
+  };
+  trackList?: Array<{
+    uri?: string;
+    title?: string;
+    subtitle?: string;
+    duration?: number;
+  }>;
+}
+
+interface EmbedNextData {
+  props?: {
+    pageProps?: {
+      state?: {
+        data?: {
+          entity?: EmbedEntity;
+        };
+      };
+    };
+  };
 }
 
 interface PartnerAlbumData {
@@ -359,7 +469,19 @@ function normalizePartnerTrack(
     trackNumber: entity?.trackNumber ?? 0,
     spotifyUrl: `https://open.spotify.com/track/${id}`,
     playcount: playcountValue(entity?.playcount),
+    releaseDate: partnerDate(entity?.albumOfTrack?.date),
   };
+}
+
+function partnerDate(
+  date:
+    | { isoString?: string; precision?: string; year?: number }
+    | undefined,
+): string | null {
+  if (!date) return null;
+  const iso = date.isoString?.trim();
+  if (iso) return iso.slice(0, 10);
+  return date.year ? String(date.year) : null;
 }
 
 function unwrapPartnerEntity(wrapper: PartnerWrapper | undefined): PartnerEntity | undefined {
@@ -406,6 +528,60 @@ async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
+async function fetchText(url: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      headers: {
+        Accept: "text/html,application/xhtml+xml",
+        "User-Agent": BROWSER_USER_AGENT,
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    return await response.text();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseEmbedNextData(html: string): EmbedNextData | null {
+  const match =
+    /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(
+      html,
+    );
+  if (!match?.[1]) return null;
+  try {
+    return JSON.parse(match[1]) as EmbedNextData;
+  } catch {
+    return null;
+  }
+}
+
+function splitCreditNames(value: string): string[] {
+  return value
+    .replace(/\s+\b(?:feat(?:uring)?|ft|with)\.?\s+/gi, ", ")
+    .split(/\s*(?:,|&|\/|\s+x\s+)\s*/i)
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function pickEmbedCover(entity: EmbedEntity | undefined): string | null {
+  const images = entity?.visualIdentity?.image ?? [];
+  const sorted = [...images].sort(
+    (a, b) =>
+      (b.maxWidth ?? 0) * (b.maxHeight ?? 0) -
+      (a.maxWidth ?? 0) * (a.maxHeight ?? 0),
+  );
+  return sorted.find((image) => image.url)?.url ?? null;
 }
 
 /**
@@ -831,6 +1007,340 @@ export class SpotifyCatalogService {
       albums: [...unique.values()].sort(
         (a, b) => yearOf(b.releaseDate) - yearOf(a.releaseDate),
       ),
+    };
+  }
+
+  /**
+   * Lightweight artist read for the recommendation graph. Unlike `artist()`,
+   * it asks only the first-party overview query and returns the related-artist
+   * rail plus popular tracks in one response. Calls are made by the Discover
+   * service through the shared SpotifyWebClient, one at a time.
+   */
+  async discoverArtist(rawArtistId: string): Promise<SpotifyDiscoverArtist> {
+    const artistId = rawArtistId.trim();
+    if (!artistId) throw new Error("An artist id is required.");
+    const cacheKey = `discover-artist:${artistId}`;
+    const cached = this.cached<SpotifyDiscoverArtist>(cacheKey);
+    if (cached) return cached;
+
+    const client = await this.partner();
+    const data = await client.graphql<PartnerArtistData>(
+      "queryArtistOverview",
+      {
+        uri: `spotify:artist:${artistId}`,
+        locale: "",
+        preReleaseV2: false,
+      },
+      ARTIST_OVERVIEW_HASH,
+    );
+    const entity = data.artistUnion;
+    const artist = normalizePartnerArtist(entity);
+    const topTracks = (entity?.discography?.topTracks?.items ?? [])
+      .map((item) => normalizePartnerTrack(item.track))
+      .filter((track): track is SpotifyCatalogTrack => Boolean(track));
+
+    const albums = [
+      ...releaseArray(entity?.discography?.albums?.items),
+      ...releaseArray(entity?.discography?.singles?.items),
+      ...releaseArray(entity?.discography?.compilations?.items),
+      ...(entity?.discography?.popularReleasesAlbums?.items ?? [])
+        .map((album) => normalizePartnerAlbum(album))
+        .filter((album): album is SpotifyAlbumSummary => Boolean(album)),
+    ];
+    const releaseDates = new Map<string, string>();
+    for (const album of albums) {
+      if (album.releaseDate) releaseDates.set(album.id, album.releaseDate);
+    }
+    for (const track of topTracks) {
+      if (track.releaseDate || !track.albumId) continue;
+      const releaseDate = releaseDates.get(track.albumId);
+      if (releaseDate) track.releaseDate = releaseDate;
+    }
+
+    const related = (entity?.relatedContent?.relatedArtists?.items ?? [])
+      .map((relatedArtist) => normalizePartnerArtist(relatedArtist))
+      .filter(
+        (relatedArtist): relatedArtist is SpotifyArtistSummary =>
+          Boolean(relatedArtist),
+      );
+
+    if (artist) this.artistCache?.remember(artist);
+    for (const relatedArtist of related) {
+      this.artistCache?.remember(relatedArtist);
+    }
+
+    return this.remember(cacheKey, { artist, topTracks, related });
+  }
+
+  /**
+   * Resolve a track or artist seed to Spotify's native "inspired by" radio
+   * playlist. The web player's spclient session returns the playlist id, then
+   * the playlist endpoint returns its track order. The public embed page adds
+   * titles, artists and durations without hitting the Web API rate limit.
+   */
+  async radioForSeed(rawSeedUri: string): Promise<SpotifyRadioMix | null> {
+    const seedUri = rawSeedUri.trim();
+    if (!seedUri.startsWith("spotify:")) {
+      throw new Error("A Spotify track or artist URI is required.");
+    }
+    const cacheKey = `radio:${seedUri}`;
+    const cached = this.cached<SpotifyRadioMix>(cacheKey);
+    if (cached) return cached;
+
+    const client = await this.partner();
+    const inspired = await client.spclient<{
+      mediaItems?: Array<{ uri?: string }>;
+    }>(
+      `https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/${seedUri}?response-format=json`,
+    );
+    const playlistUri = inspired.mediaItems?.find((item) =>
+      item.uri?.startsWith("spotify:playlist:"),
+    )?.uri;
+    const playlistId = playlistUri?.split(":").pop()?.trim();
+    if (!playlistId) return null;
+
+    const playlist = await this.fetchRadioPlaylist(playlistId);
+    if (!playlist) return null;
+
+    // The playlist embed is a different personalized variant, so it only
+    // fills metadata for the subset of ids it happens to share. The on-demand
+    // `radioPlaylist` method resolves every row from its own track embed.
+    const embed = await this.radioEmbed(playlistId);
+    const knownById = new Map(embed.tracks.map((track) => [track.id, track]));
+    const tracks: SpotifyRadioTrack[] = playlist.ids.map((id, position) => {
+      const known = knownById.get(id);
+      return {
+        id,
+        title: known?.title ?? "",
+        artist: known?.artist ?? "",
+        artists: known?.artists ?? [],
+        durationMs: known?.durationMs ?? 0,
+        releaseDate: known?.releaseDate ?? null,
+        position,
+      };
+    });
+
+    const mix: SpotifyRadioMix = {
+      playlistId,
+      name: playlist.name || embed.name || "Spotify Radio",
+      description: playlist.description,
+      coverUrl: playlist.coverUrl ?? embed.coverUrl,
+      tracks,
+    };
+    return this.remember(cacheKey, mix);
+  }
+
+  /**
+   * Resolve a saved radio playlist on demand. Playlist cards only store the
+   * summary, so the first play fetches each track's public embed metadata;
+   * later plays reuse both the per-track and per-mix caches.
+   */
+  async radioPlaylist(rawPlaylistId: string): Promise<SpotifyRadioMix | null> {
+    const playlistId = rawPlaylistId.trim();
+    if (!playlistId) return null;
+    const cacheKey = `radio-playlist:${playlistId}`;
+    const cached = this.cached<SpotifyRadioMix>(cacheKey);
+    if (cached) return cached;
+
+    const playlist = await this.fetchRadioPlaylist(playlistId);
+    if (!playlist) return null;
+
+    const tracks: SpotifyRadioTrack[] = [];
+    let index = 0;
+    const workers = Array.from(
+      { length: Math.min(8, playlist.ids.length) },
+      async () => {
+        while (index < playlist.ids.length) {
+          const position = index;
+          index += 1;
+          const id = playlist.ids[position];
+          if (!id) continue;
+          try {
+            const meta = await this.trackMetadata(id);
+            if (!meta || !meta.title.trim() || !meta.artist.trim()) continue;
+            tracks.push({
+              id,
+              title: meta.title,
+              artist: meta.artist,
+              artists: meta.artists,
+              durationMs: meta.durationMs,
+              releaseDate: meta.releaseDate ?? null,
+              album: meta.album,
+              albumId: meta.albumId,
+              coverUrl: meta.coverUrl,
+              position,
+            });
+          } catch {
+            // One missing embed row must not sink the whole mix.
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+    tracks.sort((a, b) => a.position - b.position);
+
+    const mix: SpotifyRadioMix = {
+      playlistId,
+      name: playlist.name || "Spotify Radio",
+      description: playlist.description,
+      coverUrl: playlist.coverUrl,
+      tracks,
+    };
+    return this.remember(cacheKey, mix);
+  }
+
+  /**
+   * The signed-in account's "Made For You" shelf: Daily Mix 1–6, Discover
+   * Weekly and Release Radar. Only summaries are cached; tracks resolve on
+   * demand through `radioPlaylist`.
+   */
+  async madeForYou(): Promise<SpotifyMadeForYouMix[]> {
+    const cacheKey = "made-for-you";
+    const cached = this.cached<SpotifyMadeForYouMix[]>(cacheKey);
+    if (cached) return cached;
+
+    const client = await this.partner();
+    const data = await client.homeFeed<PartnerHomeFeed>();
+    const formats = new Set([
+      "daily-mix",
+      "discover-weekly",
+      "release-radar",
+    ]);
+    const mixes: SpotifyMadeForYouMix[] = [];
+    const seen = new Set<string>();
+    for (const section of data.home?.sectionContainer?.sections?.items ?? []) {
+      for (const item of section.sectionItems?.items ?? []) {
+        const playlist = item.content?.data;
+        if (playlist?.__typename !== "Playlist") continue;
+        const format = playlist.format?.trim() ?? "";
+        if (!formats.has(format)) continue;
+        const playlistId = idFromUri(playlist.uri, "playlist");
+        const name = playlist.name?.trim() ?? "";
+        if (!playlistId || !name || seen.has(playlistId)) continue;
+        seen.add(playlistId);
+        mixes.push({
+          playlistId,
+          name,
+          description: playlist.description?.trim() ?? "",
+          coverUrl: pickImage(playlist.images?.items?.[0]?.sources),
+          format,
+          trackCount: playlist.content?.totalCount ?? 0,
+        });
+      }
+    }
+    return this.remember(cacheKey, mixes);
+  }
+
+  private async fetchRadioPlaylist(playlistId: string): Promise<{
+    ids: string[];
+    name: string;
+    description: string;
+    coverUrl: string | null;
+  } | null> {
+    const client = await this.partner();
+    const playlist = await client.spclient<{
+      attributes?: {
+        name?: string;
+        description?: string;
+        pictureSize?: Array<{ targetName?: string; url?: string }>;
+      };
+      contents?: { items?: Array<{ uri?: string }> };
+    }>(
+      `https://spclient.wg.spotify.com/playlist/v2/playlist/${playlistId}?market=from_token`,
+    );
+
+    const ids = (playlist.contents?.items ?? [])
+      .map((item) => /^spotify:track:([A-Za-z0-9]+)$/.exec(item.uri ?? "")?.[1])
+      .filter((id): id is string => Boolean(id));
+
+    return {
+      ids,
+      name: playlist.attributes?.name?.trim() ?? "",
+      description: playlist.attributes?.description?.trim() ?? "",
+      coverUrl:
+        playlist.attributes?.pictureSize?.find((picture) => picture.url)
+          ?.url ?? null,
+    };
+  }
+
+  /**
+   * Public embed metadata for a single track. Used to add album art to radio
+   * rows without the rate-limited Web API.
+   */
+  async trackMetadata(rawTrackId: string): Promise<SpotifyCatalogTrack | null> {
+    const trackId = rawTrackId.trim();
+    if (!trackId) return null;
+    const cacheKey = `track-meta:${trackId}`;
+    const cached = this.cached<SpotifyCatalogTrack>(cacheKey);
+    if (cached) return cached;
+
+    const html = await fetchText(
+      `https://open.spotify.com/embed/track/${trackId}`,
+    );
+    if (!html) return null;
+    const entity = parseEmbedNextData(html)?.props?.pageProps?.state?.data?.entity;
+    if (!entity || entity.id !== trackId) return null;
+    const title = entity.title?.trim() || entity.name?.trim() || "";
+    const artists = (entity.artists ?? [])
+      .map((artist) => artist.name?.trim() ?? "")
+      .filter(Boolean);
+    if (!title || artists.length === 0) return null;
+
+    const track: SpotifyCatalogTrack = {
+      id: trackId,
+      title,
+      artist: artists.join(", "),
+      artists,
+      album: "",
+      albumId: null,
+      coverUrl: pickEmbedCover(entity),
+      durationMs:
+        typeof entity.duration === "number" ? entity.duration : 0,
+      trackNumber: 0,
+      spotifyUrl: `https://open.spotify.com/track/${trackId}`,
+      playcount: null,
+      releaseDate: entity.releaseDate?.isoString?.slice(0, 10) ?? null,
+    };
+    return this.remember(cacheKey, track);
+  }
+
+  private async radioEmbed(playlistId: string): Promise<{
+    name: string;
+    coverUrl: string | null;
+    tracks: Array<{
+      id: string;
+      title: string;
+      artist: string;
+      artists: string[];
+      durationMs: number;
+      releaseDate: string | null;
+    }>;
+  }> {
+    const html = await fetchText(
+      `https://open.spotify.com/embed/playlist/${playlistId}`,
+    );
+    if (!html) return { name: "", coverUrl: null, tracks: [] };
+    const entity = parseEmbedNextData(html)?.props?.pageProps?.state?.data?.entity;
+    const tracks = (entity?.trackList ?? []).flatMap((item) => {
+      const id = /^spotify:track:([A-Za-z0-9]+)$/.exec(item.uri ?? "")?.[1];
+      if (!id) return [];
+      const artist = item.subtitle?.replace(/\s+/g, " ").trim() ?? "";
+      return [
+        {
+          id,
+          title: item.title?.trim() ?? "",
+          artist,
+          artists: splitCreditNames(artist),
+          durationMs:
+            typeof item.duration === "number" ? item.duration : 0,
+          releaseDate: null,
+        },
+      ];
+    });
+    return {
+      name: entity?.name?.trim() ?? "",
+      coverUrl: pickImage(entity?.coverArt?.sources),
+      tracks,
     };
   }
 

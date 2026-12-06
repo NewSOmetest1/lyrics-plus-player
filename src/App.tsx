@@ -37,6 +37,8 @@ import { AlbumDetailView } from "@/components/albums/AlbumDetailView";
 import { PlaylistView } from "@/components/playlists/PlaylistView";
 import { StatsView } from "@/components/stats/StatsView";
 import { NewReleasesView } from "@/components/releases/NewReleasesView";
+import { DiscoverView } from "@/components/discover/DiscoverView";
+import { DiscoverSkipBridge } from "@/components/discover/DiscoverSkipBridge";
 import { DownloadDrawer } from "@/components/releases/DownloadDrawer";
 import { PlaylistDialog } from "@/components/playlists/PlaylistDialog";
 import { TrackContextMenu } from "@/components/playlists/TrackContextMenu";
@@ -701,6 +703,7 @@ export default function App() {
     <div className="relative flex h-screen w-screen flex-col overflow-hidden text-white">
       <AmbientBackground />
       <SystemIntegrationBridge />
+      <DiscoverSkipBridge />
       <TitleBar />
 
       <div className="lucid-app-content relative z-10 flex min-h-0 flex-1 gap-2 px-3 pb-2">
@@ -780,6 +783,8 @@ export default function App() {
                 <StatsView />
               ) : view === "releases" ? (
                 <NewReleasesView />
+              ) : view === "discover" ? (
+                <DiscoverView />
               ) : view === "search" ? (
                 <SearchView />
               ) : view === "library" ? (

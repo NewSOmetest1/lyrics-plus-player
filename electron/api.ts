@@ -59,6 +59,16 @@ export type {
   PreviewLookup,
   PreviewPlaybackSource,
   PreviewSourceKind,
+  DiscoverAnchor,
+  DiscoverArtist,
+  DiscoverFeedback,
+  DiscoverFeedbackRequest,
+  DiscoverPayload,
+  DiscoverRadioMix,
+  DiscoverRadioMixSummary,
+  DiscoverRadioTrack,
+  DiscoverSource,
+  DiscoverTrack,
 } from "./types";
 
 export interface SpotifyAuthStatus {

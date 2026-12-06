@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type {
   BrowserWindow,
   BrowserWindowConstructorOptions,
@@ -31,6 +33,14 @@ const HASHES = {
   library:
     "896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148",
 } as const;
+
+/**
+ * Persisted-query hash for the web player home feed. Spotify rotates this
+ * with web player releases; `homeFeed` re-captures the live value when the
+ * shipped one is rejected.
+ */
+const HOME_HASH =
+  "e8cedfc1aa7cc8bad7a83a3f39456164fbca7eb92dd626640a5910991ec898c0";
 
 export interface SpotifyWebDeps {
   BrowserWindow: new (
@@ -269,6 +279,11 @@ export class SpotifyWebClient {
   private headersCapturedAt = 0;
   private credentials = "";
   private capturing: Promise<void> | null = null;
+  private homeQuery: {
+    hash: string;
+    variables: Record<string, unknown>;
+  } | null = null;
+  private capturingHome: Promise<void> | null = null;
 
   constructor(private readonly deps: SpotifyWebDeps) {}
 
@@ -494,6 +509,53 @@ export class SpotifyWebClient {
     sha256Hash: string,
   ): Promise<T> {
     return this.query<T>(operationName, variables, sha256Hash);
+  }
+
+  /**
+   * Authenticated GET against Spotify's first-party spclient endpoints. Uses
+   * the same web-player headers as the partner GraphQL client, so radio and
+   * playlist requests do not hit the public Web API rate limit.
+   */
+  async spclient<T>(pathOrUrl: string): Promise<T> {
+    const url = pathOrUrl.startsWith("http")
+      ? pathOrUrl
+      : `https://spclient.wg.spotify.com${pathOrUrl}`;
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const headers = { ...(await this.ensureHeaders(attempt > 0)) };
+      delete headers["content-type"];
+      headers.accept = "application/json";
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, {
+          headers,
+          signal: controller.signal,
+        });
+        if (response.status === 401 || response.status === 403) {
+          this.headers = null;
+          lastError = new Error(
+            `Spotify session expired (${response.status}).`,
+          );
+          continue;
+        }
+        const text = await response.text();
+        if (!response.ok) {
+          throw new Error(
+            `Spotify spclient ${response.status}: ${
+              text.slice(0, 240) || response.statusText
+            }`,
+          );
+        }
+        return JSON.parse(text) as T;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        if (attempt === 0) await delay(500);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw lastError ?? new Error("Spotify spclient request failed.");
   }
 
   private username: string | null = null;
@@ -800,11 +862,137 @@ export class SpotifyWebClient {
     );
   }
 
+  /**
+   * Home feed ("Made for you", daily mixes, radios) for the signed-in
+   * account. The persisted-query hash changes with web player releases, so a
+   * rejected hash is re-captured from a real home page load and retried.
+   */
+  async homeFeed<T>(): Promise<T> {
+    const variables = {
+      includeHomeChapterVideoCards: false,
+      homeEndUserIntegration: "INTEGRATION_WEB_PLAYER",
+      timeZone:
+        Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      sp_t: randomUUID(),
+      facet: "",
+      sectionItemsLimit: 10,
+      includeEpisodeContentRatingsV2: true,
+    };
+    try {
+      return await this.query<T>("home", variables, HOME_HASH);
+    } catch (error) {
+      await this.captureHomeQuery();
+      if (!this.homeQuery) throw error;
+      return this.query<T>(
+        "home",
+        this.homeQuery.variables,
+        this.homeQuery.hash,
+      );
+    }
+  }
+
+  private async captureHomeQuery(): Promise<void> {
+    if (this.capturingHome) {
+      await this.capturingHome;
+      return;
+    }
+    this.capturingHome = this.doCaptureHomeQuery().finally(() => {
+      this.capturingHome = null;
+    });
+    await this.capturingHome;
+  }
+
+  private async doCaptureHomeQuery(): Promise<void> {
+    if (!this.session) throw new Error("Spotify web session is not ready.");
+    let captured: {
+      hash: string;
+      variables: Record<string, unknown>;
+    } | null = null;
+    try {
+      await withHiddenSpotifyWindow(
+        this.deps,
+        { partition: PARTITION, timeoutMs: HIDDEN_WINDOW_TIMEOUT_MS },
+        async ({ window, session, timeoutMs }) => {
+          let settle: (() => void) | null = null;
+          const done = new Promise<void>((resolve) => {
+            settle = resolve;
+          });
+          const listener = (
+            details: Electron.OnBeforeRequestListenerDetails,
+            callback: (response: Electron.CallbackResponse) => void,
+          ): void => {
+            try {
+              if (
+                !captured &&
+                details.method === "POST" &&
+                details.url.includes("api-partner.spotify.com")
+              ) {
+                const chunks = details.uploadData ?? [];
+                const body = Buffer.concat(
+                  chunks
+                    .filter((chunk) => chunk.bytes)
+                    .map((chunk) => chunk.bytes),
+                ).toString("utf8");
+                if (body) {
+                  const parsed = JSON.parse(body) as {
+                    operationName?: string;
+                    variables?: Record<string, unknown>;
+                    extensions?: {
+                      persistedQuery?: { sha256Hash?: string };
+                    };
+                  };
+                  const hash =
+                    parsed.extensions?.persistedQuery?.sha256Hash;
+                  if (parsed.operationName === "home" && hash) {
+                    captured = {
+                      hash,
+                      variables: parsed.variables ?? {},
+                    };
+                    settle?.();
+                  }
+                }
+              }
+            } catch {
+              // Never let a capture listener throw.
+            }
+            callback({});
+          };
+
+          session.webRequest.onBeforeRequest(
+            { urls: ["https://api-partner.spotify.com/*"] },
+            listener,
+          );
+
+          try {
+            void window
+              .loadURL("https://open.spotify.com/")
+              .catch(() => undefined);
+            await Promise.race([
+              done,
+              delay(Math.max(1_000, timeoutMs - 750)),
+            ]);
+          } finally {
+            try {
+              session.webRequest.onBeforeRequest(null);
+            } catch {
+              // Listener already removed.
+            }
+          }
+        },
+      );
+    } catch {
+      // A failed capture must not mask the original query error.
+    }
+    this.homeQuery = captured;
+  }
+
   dispose(): void {
     this.headers = null;
     this.headersCapturedAt = 0;
     this.credentials = "";
     this.username = null;
     this.session = null;
+    this.homeQuery = null;
+    this.capturingHome = null;
   }
 }

@@ -49,6 +49,7 @@ const navItems = [
   { id: "library", label: "Library", icon: Library },
   { id: "artists", label: "Artists", icon: UserRound },
   { id: "releases", label: "New Releases", icon: Bell },
+  { id: "discover", label: "Discover", icon: Sparkles },
   { id: "stats", label: "Stats", icon: BarChart3 },
   { id: "now-playing", label: "Now Playing", icon: Disc3 },
   { id: "search", label: "Search", icon: Search },
@@ -207,6 +208,10 @@ export function Sidebar({
       navigate({ type: "releases" });
       return;
     }
+    if (id === "discover") {
+      navigate({ type: "discover" });
+      return;
+    }
     if (id === "stats") {
       navigate({ type: "stats" });
       return;
@@ -236,6 +241,7 @@ export function Sidebar({
     }
     if (id === "stats") return view === "stats";
     if (id === "releases") return view === "releases";
+    if (id === "discover") return view === "discover";
     if (id === "now-playing") return view === "player" && !focusMode;
     if (id === "search") return view === "search";
     if (id === "karaoke") return view === "karaoke" || focusMode;
