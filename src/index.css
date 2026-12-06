@@ -863,6 +863,98 @@
   .range-input:focus-visible::-moz-range-thumb {
     transform: scale(1.15);
   }
+
+  /* Horizontal card rails: mouse drag-to-scroll plus a hover-only 3px bar. */
+  .rail-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+    overscroll-behavior-x: contain;
+    cursor: grab;
+  }
+
+  .rail-scroll * {
+    cursor: inherit;
+  }
+
+  .rail-scroll[data-dragging="true"],
+  .rail-scroll[data-dragging="true"] * {
+    cursor: grabbing;
+    user-select: none;
+  }
+
+  .rail-scroll:hover {
+    scrollbar-color: var(--ui-scrollbar-thumb) transparent;
+  }
+
+  .rail-scroll::-webkit-scrollbar {
+    height: 3px;
+  }
+
+  .rail-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .rail-scroll::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: transparent;
+  }
+
+  .rail-scroll:hover::-webkit-scrollbar-thumb {
+    background: var(--ui-scrollbar-thumb);
+  }
+
+  .rail-scroll:hover::-webkit-scrollbar-thumb:hover {
+    background: var(--ui-scrollbar-thumb-hover);
+  }
+
+  /* Edge fade: mask the cards into transparency instead of painting a
+     colored overlay, so the ambient background stays visible. */
+  .carousel-scroll.fade-right {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      black 0%,
+      black calc(100% - 56px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      black 0%,
+      black calc(100% - 56px),
+      transparent 100%
+    );
+  }
+
+  .carousel-scroll.fade-left {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      black 56px,
+      black 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      black 56px,
+      black 100%
+    );
+  }
+
+  .carousel-scroll.fade-left.fade-right {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      black 48px,
+      black calc(100% - 48px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0%,
+      black 48px,
+      black calc(100% - 48px),
+      transparent 100%
+    );
+  }
 }
 
 @layer utilities {

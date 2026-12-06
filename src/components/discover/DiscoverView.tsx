@@ -4,7 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -36,6 +36,7 @@ import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/format";
 import { findLocalTrack } from "@/lib/spotifyMatch";
 import { streamTrack } from "@/lib/streamTrack";
+import { useDragScroll } from "@/lib/useDragScroll";
 import { useDiscoverStore, buildDiscoverFeed } from "@/store/discoverStore";
 import { usePlayerStore } from "@/store/playerStore";
 import { useToastStore } from "@/store/toastStore";
@@ -94,14 +95,6 @@ function relativeTime(timestamp: number): string {
   const hours = Math.round(minutes / 60);
   if (hours < 48) return `${hours} h ago`;
   return `${Math.round(hours / 24)} d ago`;
-}
-
-function sliderLabel(value: number): string {
-  if (value < 0.2) return "Comfort zone";
-  if (value < 0.45) return "Familiar";
-  if (value < 0.65) return "Balanced";
-  if (value < 0.85) return "Adventurous";
-  return "Deep dive";
 }
 
 function sourceLabel(source: string): string {
@@ -446,6 +439,33 @@ function mixFormatLabel(format: string | undefined): string {
   }
 }
 
+function HScrollRail({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  const drag = useDragScroll<HTMLDivElement>();
+  return (
+    <div
+      ref={drag.ref}
+      className={cn(
+        "rail-scroll carousel-scroll flex gap-3 overflow-x-auto px-1.5 pb-2",
+        drag.canScrollLeft && "fade-left",
+        drag.canScrollRight && "fade-right",
+        className,
+      )}
+      data-dragging={drag.dragging ? "true" : undefined}
+      onMouseDown={drag.onMouseDown}
+      onClickCapture={drag.onClickCapture}
+      onDragStart={drag.onDragStart}
+    >
+      {children}
+    </div>
+  );
+}
+
 function RadioMixCard({
   mix,
   onOpen,
@@ -463,9 +483,9 @@ function RadioMixCard({
       type="button"
       onClick={onOpen}
       title={`Open ${mix.name}`}
-      className="group w-[184px] shrink-0 overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02] text-left outline-none transition hover:border-white/[0.14] hover:bg-white/[0.045] focus-visible:ring-2 focus-visible:ring-accent/60"
+      className="group w-[175px] shrink-0 overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02] text-left outline-none transition hover:border-white/[0.14] hover:bg-white/[0.045] focus-visible:ring-2 focus-visible:ring-accent/60"
     >
-      <div className="relative aspect-[16/10] w-full overflow-hidden bg-white/[0.04]">
+      <div className="relative aspect-square w-full overflow-hidden bg-white/[0.04]">
         {mix.coverUrl ? (
           <img
             src={mix.coverUrl}
@@ -723,12 +743,10 @@ export function DiscoverView() {
   const loading = useDiscoverStore((state) => state.loading);
   const refreshing = useDiscoverStore((state) => state.refreshing);
   const error = useDiscoverStore((state) => state.error);
-  const slider = useDiscoverStore((state) => state.slider);
   const feedbackBusy = useDiscoverStore((state) => state.feedbackBusy);
   const initialized = useDiscoverStore((state) => state.initialized);
   const ensureLoaded = useDiscoverStore((state) => state.ensureLoaded);
   const refresh = useDiscoverStore((state) => state.refresh);
-  const setSlider = useDiscoverStore((state) => state.setSlider);
   const dislike = useDiscoverStore((state) => state.dislike);
 
   const currentTrack = usePlayerStore((state) => state.currentTrack);
@@ -754,9 +772,9 @@ export function DiscoverView() {
   const feed = useMemo(
     () =>
       payload
-        ? buildDiscoverFeed(payload.tracks, slider, payload.generatedAt)
+        ? buildDiscoverFeed(payload.tracks, payload.generatedAt)
         : [],
-    [payload, slider],
+    [payload],
   );
 
   const deepCuts = useMemo(() => {
@@ -909,21 +927,12 @@ export function DiscoverView() {
             </p>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {payload?.engines.map((engine) => (
-              <span
-                key={engine}
-                className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-[0.08em] text-white/40"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/70" />
-                {engine}
-              </span>
-            ))}
+          <div className="flex shrink-0 justify-end">
             <button
               type="button"
               onClick={handleRefresh}
               disabled={refreshing}
-              className="flex h-9 items-center gap-2 rounded-full bg-accent px-5 text-[12px] font-bold text-black shadow-glow transition hover:brightness-110 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
+              className="flex h-9 items-center justify-center gap-2 rounded-full bg-accent px-5 text-[12px] font-bold text-black shadow-glow transition hover:brightness-110 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
             >
               {refreshing ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -976,43 +985,6 @@ export function DiscoverView() {
           </div>
         )}
 
-        <section className="lucid-glass-panel glass mt-5 rounded-2xl px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[11px] font-semibold text-white/60">
-              <Sparkles className="h-3.5 w-3.5 text-accent" />
-              Mix dial
-            </div>
-            <span className="rounded-full border border-accent/20 bg-accent/[0.08] px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.1em] text-accent">
-              {sliderLabel(slider)}
-            </span>
-          </div>
-          <div className="mt-2 flex items-center gap-3">
-            <span className="w-[74px] shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em] text-white/35">
-              Familiar
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={slider}
-              onChange={(event) => setSlider(Number(event.target.value))}
-              className="range-input min-w-0 flex-1"
-              style={
-                { "--range-progress": `${slider * 100}%` } as CSSProperties
-              }
-              aria-label="Familiar to hidden gems"
-            />
-            <span className="w-[88px] shrink-0 text-right text-[10px] font-semibold uppercase tracking-[0.08em] text-accent/80">
-              Hidden Gems
-            </span>
-          </div>
-          <p className="mt-1.5 text-[10px] leading-relaxed text-white/25">
-            The slider reorders the cached mix instantly. Pull left for
-            familiar picks, right for deeper cuts — no extra network requests.
-          </p>
-        </section>
-
         {loading && !payload ? (
           <div className="flex h-64 items-center justify-center gap-2 text-[12px] text-white/35">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -1062,7 +1034,7 @@ export function DiscoverView() {
                     {payload.madeForYou.length} mixes
                   </span>
                 </div>
-                <div className="mt-3 flex gap-3 overflow-x-auto pb-2">
+                <HScrollRail className="mt-3">
                   {payload.madeForYou.map((mix) => (
                     <RadioMixCard
                       key={mix.id}
@@ -1070,7 +1042,7 @@ export function DiscoverView() {
                       onOpen={() => void openRadioMix(mix)}
                     />
                   ))}
-                </div>
+                </HScrollRail>
               </section>
             )}
 
@@ -1089,7 +1061,7 @@ export function DiscoverView() {
                     {payload.mixes.length} mixes
                   </span>
                 </div>
-                <div className="mt-3 flex gap-3 overflow-x-auto pb-2">
+                <HScrollRail className="mt-3">
                   {payload.mixes.map((mix) => (
                     <RadioMixCard
                       key={mix.id}
@@ -1097,7 +1069,7 @@ export function DiscoverView() {
                       onOpen={() => void openRadioMix(mix)}
                     />
                   ))}
-                </div>
+                </HScrollRail>
               </section>
             )}
 
@@ -1117,7 +1089,7 @@ export function DiscoverView() {
                     {payload.artists.length} artists
                   </span>
                 </div>
-                <div className="mt-3 flex gap-3 overflow-x-auto pb-2">
+                <HScrollRail className="mt-3">
                   {payload.artists.map((artist) => (
                     <ArtistRailCard
                       key={artist.key}
@@ -1125,7 +1097,7 @@ export function DiscoverView() {
                       onOpen={() => void handleOpenArtist(artist)}
                     />
                   ))}
-                </div>
+                </HScrollRail>
                 {openingArtist && (
                   <p className="flex items-center gap-1.5 text-[10px] text-white/30">
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -1192,7 +1164,7 @@ export function DiscoverView() {
                     {deepCuts.length} tracks
                   </span>
                 </div>
-                <div className="mt-3 flex gap-3 overflow-x-auto pb-2">
+                <HScrollRail className="mt-3">
                   {deepCuts.map((track) => (
                     <DeepCutCard
                       key={track.key}
@@ -1207,7 +1179,7 @@ export function DiscoverView() {
                       }
                     />
                   ))}
-                </div>
+                </HScrollRail>
               </section>
             )}
 
