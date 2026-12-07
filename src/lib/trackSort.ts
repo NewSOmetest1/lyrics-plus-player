@@ -1,4 +1,9 @@
 import type { Track } from "@/types";
+import {
+  getPersistedSetting,
+  PERSISTED_KEYS,
+  setPersistedSetting,
+} from "@/lib/persistedSettings";
 
 export const TRACK_SORT_MODES = [
   "default",
@@ -35,8 +40,25 @@ export const TRACK_SORT_LABELS: Record<TrackSortMode, string> = {
   shuffle: "Shuffle",
 };
 
-export const SORT_MODE_STORAGE_KEY = "lyricsplus.trackSortMode";
-export const SORT_REVERSE_STORAGE_KEY = "lyricsplus.trackSortReverse";
+export function readTrackSortPreferences(): {
+  mode: TrackSortMode;
+  reverse: boolean;
+} {
+  const storedMode = getPersistedSetting(PERSISTED_KEYS.librarySortMode);
+  const storedReverse = getPersistedSetting(PERSISTED_KEYS.librarySortReverse);
+  return {
+    mode: isTrackSortMode(storedMode) ? storedMode : "default",
+    reverse: storedReverse === "1",
+  };
+}
+
+export function writeTrackSortPreferences(
+  mode: TrackSortMode,
+  reverse: boolean,
+): void {
+  setPersistedSetting(PERSISTED_KEYS.librarySortMode, mode);
+  setPersistedSetting(PERSISTED_KEYS.librarySortReverse, reverse ? "1" : "0");
+}
 
 const collator = new Intl.Collator(undefined, {
   sensitivity: "base",
@@ -159,32 +181,4 @@ export function isTrackSortMode(value: unknown): value is TrackSortMode {
     typeof value === "string" &&
     (TRACK_SORT_MODES as readonly string[]).includes(value)
   );
-}
-
-export function readTrackSortPreferences(): {
-  mode: TrackSortMode;
-  reverse: boolean;
-} {
-  try {
-    const storedMode = window.localStorage.getItem(SORT_MODE_STORAGE_KEY);
-    const storedReverse = window.localStorage.getItem(SORT_REVERSE_STORAGE_KEY);
-    return {
-      mode: isTrackSortMode(storedMode) ? storedMode : "default",
-      reverse: storedReverse === "1",
-    };
-  } catch {
-    return { mode: "default", reverse: false };
-  }
-}
-
-export function writeTrackSortPreferences(
-  mode: TrackSortMode,
-  reverse: boolean,
-): void {
-  try {
-    window.localStorage.setItem(SORT_MODE_STORAGE_KEY, mode);
-    window.localStorage.setItem(SORT_REVERSE_STORAGE_KEY, reverse ? "1" : "0");
-  } catch {
-    // Persisting the sort choice is best-effort.
-  }
 }

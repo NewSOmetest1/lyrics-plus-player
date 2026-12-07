@@ -23,6 +23,7 @@ import type { DownloadRequest, Playlist, SpotifyLikedTrack, Track } from "@/type
 import { isLikedPlaylist } from "@/types";
 import { cn } from "@/lib/cn";
 import { formatCount, formatTime, formatTimeLong } from "@/lib/format";
+import { PERSISTED_KEYS } from "@/lib/persistedSettings";
 import { coverPaletteUrl } from "@/lib/api";
 import { useCoverPalette } from "@/hooks/useCoverPalette";
 import { usePlayerStore } from "@/store/playerStore";
@@ -540,12 +541,12 @@ export function PlaylistView() {
   }, [spotifyRows, searchQuery]);
 
   const playlistSort = useTrackSorting(filteredResolvedTracks, {
-    storageKey: liked
-      ? "lyricsplus.sort.liked"
-      : "lyricsplus.sort.playlist",
+    settingKey: liked
+      ? PERSISTED_KEYS.sortLiked
+      : PERSISTED_KEYS.sortPlaylist,
   });
   const spotifySort = useTrackSorting(filteredSpotifyRows, {
-    storageKey: "lyricsplus.sort.liked",
+    settingKey: PERSISTED_KEYS.sortLiked,
     accessors: spotifyRowAccessors,
   });
 

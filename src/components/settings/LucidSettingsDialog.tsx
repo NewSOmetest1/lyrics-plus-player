@@ -1022,7 +1022,7 @@ export function LucidSettingsDialog() {
 
             <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.06] px-5 py-2.5">
               <p className="text-[9.5px] text-white/25">
-                Saved to <span className="font-mono text-white/35">localStorage</span>{" "}
+                Saved to <span className="font-mono text-white/35">settings.json</span>{" "}
                 · CSS variables update live
               </p>
               <button

@@ -1549,6 +1549,12 @@ export const backend = {
     await electronApi().invoke<void>("set_setting", { key, value });
   },
 
+  /** Force the debounced settings write to disk (used after migration). */
+  async flushSettings(): Promise<void> {
+    if (!isElectron) return;
+    await electronApi().invoke<void>("settings:flush");
+  },
+
   async getTrackDelays(): Promise<Record<string, number>> {
     if (!isElectron) return readDemoTrackDelays();
     return electronApi().invoke<Record<string, number>>("track_delays:getAll");

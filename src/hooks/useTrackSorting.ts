@@ -1,5 +1,11 @@
 import { useCallback, useMemo, useState } from "react";
 
+import {
+  getPersistedSetting,
+  type PersistedKey,
+  setPersistedSetting,
+} from "@/lib/persistedSettings";
+
 export const TRACK_SORT_KEYS = [
   "default",
   "title",
@@ -48,10 +54,10 @@ interface StoredSort {
   reverse: boolean;
 }
 
-function readStoredSort(storageKey: string): StoredSort {
+function readStoredSort(settingKey: PersistedKey): StoredSort {
   try {
     const parsed = JSON.parse(
-      window.localStorage.getItem(storageKey) ?? "{}",
+      getPersistedSetting(settingKey) ?? "{}",
     ) as { mode?: unknown; reverse?: unknown };
     return {
       mode: isSortKey(parsed.mode) ? parsed.mode : "default",
@@ -62,12 +68,8 @@ function readStoredSort(storageKey: string): StoredSort {
   }
 }
 
-function writeStoredSort(storageKey: string, value: StoredSort): void {
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(value));
-  } catch {
-    // Persistence is best-effort; sorting still works in memory.
-  }
+function writeStoredSort(settingKey: PersistedKey, value: StoredSort): void {
+  setPersistedSetting(settingKey, JSON.stringify(value));
 }
 
 interface SortableTrackShape {
@@ -130,13 +132,13 @@ function compare<T>(
 export function useTrackSorting<T>(
   items: readonly T[],
   options: {
-    storageKey: string;
+    settingKey: PersistedKey;
     accessors?: TrackSortAccessors<T>;
   },
 ) {
-  const { storageKey, accessors } = options;
+  const { settingKey, accessors } = options;
   const [state, setState] = useState<StoredSort>(() =>
-    readStoredSort(storageKey),
+    readStoredSort(settingKey),
   );
 
   const defaultAccessors = trackAccessors as unknown as TrackSortAccessors<T>;
@@ -167,22 +169,22 @@ export function useTrackSorting<T>(
     (mode: TrackSortKey) => {
       setState((previous) => {
         const next = { ...previous, mode };
-        writeStoredSort(storageKey, next);
+        writeStoredSort(settingKey, next);
         return next;
       });
     },
-    [storageKey],
+    [settingKey],
   );
 
   const setReverse = useCallback(
     (reverse: boolean) => {
       setState((previous) => {
         const next = { ...previous, reverse };
-        writeStoredSort(storageKey, next);
+        writeStoredSort(settingKey, next);
         return next;
       });
     },
-    [storageKey],
+    [settingKey],
   );
 
   return {

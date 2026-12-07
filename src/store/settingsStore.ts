@@ -186,6 +186,11 @@ function persist(key: string, value: string): Promise<void> {
   return Promise.resolve();
 }
 
+/** Persist a raw settings.json key through the shared debounce queue. */
+export function persistRawSetting(key: string, value: string): void {
+  void persist(key, value);
+}
+
 if (typeof window !== "undefined") {
   // Last value must not be lost when the window closes before the timer fires.
   window.addEventListener("pagehide", flushPendingSettings);

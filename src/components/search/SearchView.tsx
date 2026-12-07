@@ -26,6 +26,7 @@ import type {
 import { cn } from "@/lib/cn";
 import { formatCount, formatSource, formatTime } from "@/lib/format";
 import { backend } from "@/lib/api";
+import { PERSISTED_KEYS } from "@/lib/persistedSettings";
 import { findLocalTrackForSpotify } from "@/lib/spotifyMatch";
 import { streamQueueFromCatalog } from "@/lib/streamTrack";
 import {
@@ -556,10 +557,10 @@ export function SearchView() {
   }, [search, tracks]);
 
   const librarySort = useTrackSorting(libraryTracks, {
-    storageKey: "lyricsplus.sort.search.library",
+    settingKey: PERSISTED_KEYS.sortSearchLibrary,
   });
   const spotifySort = useTrackSorting(spotify?.tracks ?? [], {
-    storageKey: "lyricsplus.sort.search.spotify",
+    settingKey: PERSISTED_KEYS.sortSearchSpotify,
     accessors: spotifyTrackAccessors,
   });
 

@@ -1,5 +1,12 @@
 import { create } from "zustand";
 
+import {
+  getPersistedSetting,
+  onPersistedSettingsLoaded,
+  PERSISTED_KEYS,
+  setPersistedSetting,
+} from "@/lib/persistedSettings";
+
 export type LucidBackgroundStyle = "static" | "ambient" | "solid";
 export type LucidLayoutMode = "card" | "compact";
 export type LucidFontChoice = "inter" | "jakarta" | "spotify" | "system";
@@ -110,8 +117,6 @@ export const HEADING_FONT_STACKS: Record<LucidFontChoice, string> = {
     "'SpotifyMixUITitle', 'CircularSp-Cyrl', Inter, Manrope, system-ui, -apple-system, sans-serif",
 };
 
-const STORAGE_KEY = "lucidSettings";
-
 const BOOLEAN_KEYS = [
   "floatingModal",
   "autoHideLibrary",
@@ -179,7 +184,7 @@ function clampNumber(value: number, key: LucidNumericKey): number {
   return Number(Math.min(max, Math.max(min, rounded)).toFixed(3));
 }
 
-/** Validate untrusted JSON, localStorage data or import payloads. */
+/** Validate untrusted JSON, stored data or import payloads. */
 export function sanitizeLucidSettings(input: unknown): LucidSettingsConfig {
   const raw =
     input && typeof input === "object" ? (input as Record<string, unknown>) : {};
@@ -219,10 +224,9 @@ export function sanitizeLucidSettings(input: unknown): LucidSettingsConfig {
 }
 
 function readStoredConfig(): LucidSettingsConfig {
-  if (typeof window === "undefined") return { ...DEFAULT_LUCID_SETTINGS };
+  const raw = getPersistedSetting(PERSISTED_KEYS.lucidSettings);
+  if (!raw) return { ...DEFAULT_LUCID_SETTINGS };
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_LUCID_SETTINGS };
     const parsed = JSON.parse(raw) as unknown;
     const container =
       parsed && typeof parsed === "object" && "lucidSettings" in parsed
@@ -235,11 +239,7 @@ function readStoredConfig(): LucidSettingsConfig {
 }
 
 function persistConfig(config: LucidSettingsConfig): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-  } catch {
-    // Storage is best-effort; live styling still works.
-  }
+  setPersistedSetting(PERSISTED_KEYS.lucidSettings, JSON.stringify(config));
 }
 
 export function applyLucidSettings(config: LucidSettingsConfig): void {
@@ -321,7 +321,6 @@ export const useLucidSettingsStore = create<LucidStoreState>((set, get) => ({
     const config = readStoredConfig();
     set({ ...config, initialized: true });
     applyLucidSettings(config);
-    persistConfig(config);
   },
 
   update: (patch) => {
@@ -366,3 +365,12 @@ export const useLucidSettingsStore = create<LucidStoreState>((set, get) => ({
   openDialog: () => set({ open: true }),
   closeDialog: () => set({ open: false }),
 }));
+
+// Apply the stored Lucid theme before the first render so light mode, fonts
+// and glass values never flash the defaults.
+onPersistedSettingsLoaded((read) => {
+  if (read(PERSISTED_KEYS.lucidSettings) === null) return;
+  const config = readStoredConfig();
+  useLucidSettingsStore.setState({ ...config });
+  applyLucidSettings(config);
+});

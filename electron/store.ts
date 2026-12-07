@@ -188,7 +188,12 @@ export class LibraryStore {
   }
 
   private read(): LibraryData {
-    if (!existsSync(this.file)) return structuredClone(EMPTY);
+    // settings.json must load even when library.json is absent (fresh profile)
+    // or unreadable; otherwise the first settings write would erase it.
+    const externalSettings = this.readSettingsFile();
+    if (!existsSync(this.file)) {
+      return { ...structuredClone(EMPTY), settings: externalSettings ?? {} };
+    }
     try {
       const parsed = JSON.parse(readFileSync(this.file, "utf8")) as Partial<LibraryData>;
       const tracks = Array.isArray(parsed.tracks)
@@ -196,7 +201,6 @@ export class LibraryStore {
         : [];
       this.migratedFolders =
         !Array.isArray(parsed.musicFolders) && tracks.length > 0;
-      const externalSettings = this.readSettingsFile();
       return {
         version: 1,
         tracks,
@@ -214,7 +218,7 @@ export class LibraryStore {
       };
     } catch (error) {
       console.error("[library] could not read library.json, starting empty:", error);
-      return structuredClone(EMPTY);
+      return { ...structuredClone(EMPTY), settings: externalSettings ?? {} };
     }
   }
 

@@ -892,6 +892,9 @@ function registerIpc(): void {
       }
     },
   );
+  ipcMain.handle("settings:flush", () => {
+    store.flushPendingSettings();
+  });
 
   ipcMain.handle("stats:get", () => stats.get());
   ipcMain.handle("stats:trackPlayed", (_event, payload: unknown) => {

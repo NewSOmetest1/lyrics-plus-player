@@ -20,6 +20,12 @@ import type {
 import { normalizeLyricsMode } from "@/types";
 import { backend } from "@/lib/api";
 import { ensureWordTimings, parseLrc, parsePlainLyrics } from "@/lib/lrc";
+import {
+  getPersistedSetting,
+  onPersistedSettingsLoaded,
+  PERSISTED_KEYS,
+  setPersistedSetting,
+} from "@/lib/persistedSettings";
 import { resolveStreamTrack } from "@/lib/streamTrack";
 import { useSettingsStore } from "@/store/settingsStore";
 import { useSpotifyLikedStore } from "@/store/spotifyLikedStore";
@@ -557,7 +563,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         : 0;
 
       const storedVolume = Number.parseFloat(
-        window.localStorage.getItem("lyricsplus.volume") ?? "",
+        getPersistedSetting(PERSISTED_KEYS.playerVolume) ?? "",
       );
       const volume = Number.isFinite(storedVolume)
         ? Math.min(1, Math.max(0, storedVolume))
@@ -847,7 +853,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setVolume: (volume) => {
     const clamped = Math.min(1, Math.max(0, volume));
     set({ volume: clamped, muted: clamped === 0 ? get().muted : false });
-    window.localStorage.setItem("lyricsplus.volume", String(clamped));
+    setPersistedSetting(PERSISTED_KEYS.playerVolume, String(clamped));
     void backend.setVolume(clamped * 100).catch(() => undefined);
   },
 
@@ -1475,3 +1481,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ playbackQueue: queue });
   },
 }));
+
+// Apply the persisted volume before the first render so the player bar and the
+// audio engine start at the stored level instead of the 0.8 default.
+onPersistedSettingsLoaded((read) => {
+  const raw = read(PERSISTED_KEYS.playerVolume);
+  if (raw === null) return;
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) return;
+  usePlayerStore.setState({ volume: Math.min(1, Math.max(0, parsed)) });
+});

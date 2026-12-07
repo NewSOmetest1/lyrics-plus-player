@@ -27,6 +27,12 @@ import {
 import { useSystemIntegration } from "@/hooks/useSystemIntegration";
 import { useRenderProbe } from "@/lib/renderProbe";
 import { cn } from "@/lib/cn";
+import {
+  getPersistedSetting,
+  PERSISTED_KEYS,
+  type PersistedKey,
+  setPersistedSetting,
+} from "@/lib/persistedSettings";
 import { AmbientBackground } from "@/components/background/AmbientBackground";
 import { TitleBar, WindowResizeHandles } from "@/components/layout/TitleBar";
 import { Sidebar } from "@/components/layout/Sidebar";
@@ -63,10 +69,10 @@ function SystemIntegrationBridge() {
   return null;
 }
 
-const SIDEBAR_WIDTH_KEY = "lyricsplus.sidebarWidth";
-const RIGHT_PANEL_WIDTH_KEY = "lyricsplus.rightPanelWidth";
-const LEFT_COLLAPSED_KEY = "lyricsplus.leftCollapsed";
-const RIGHT_OPEN_KEY = "lyricsplus.rightOpen";
+const SIDEBAR_WIDTH_KEY = PERSISTED_KEYS.uiLeftWidth;
+const RIGHT_PANEL_WIDTH_KEY = PERSISTED_KEYS.uiRightWidth;
+const LEFT_COLLAPSED_KEY = PERSISTED_KEYS.uiLeftCollapsed;
+const RIGHT_OPEN_KEY = PERSISTED_KEYS.uiRightOpen;
 const SIDEBAR_LIMITS = {
   min: 160,
   max: 420,
@@ -83,36 +89,24 @@ const RIGHT_PANEL_LIMITS = {
 };
 
 function readStoredWidth(
-  key: string,
+  key: PersistedKey,
   fallback: number,
   min: number,
   max: number,
 ): number {
-  try {
-    const parsed = Number.parseFloat(window.localStorage.getItem(key) ?? "");
-    if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
-  } catch {
-    // Private mode / disabled storage: fall back to the default width.
-  }
+  const parsed = Number.parseFloat(getPersistedSetting(key) ?? "");
+  if (Number.isFinite(parsed)) return Math.min(max, Math.max(min, parsed));
   return fallback;
 }
 
-function readStoredBool(key: string, fallback: boolean): boolean {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return fallback;
-    return raw === "1";
-  } catch {
-    return fallback;
-  }
+function readStoredBool(key: PersistedKey, fallback: boolean): boolean {
+  const raw = getPersistedSetting(key);
+  if (raw === null) return fallback;
+  return raw === "1";
 }
 
-function writeStored(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Persisting layout is best-effort.
-  }
+function writeStored(key: PersistedKey, value: string): void {
+  setPersistedSetting(key, value);
 }
 
 function PanelResizeHandle({
@@ -360,19 +354,11 @@ export default function App() {
   }, [autoHideLibrary]);
 
   useEffect(() => {
-    const timer = window.setTimeout(
-      () => writeStored(SIDEBAR_WIDTH_KEY, String(sidebarWidth)),
-      180,
-    );
-    return () => window.clearTimeout(timer);
+    writeStored(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
   }, [sidebarWidth]);
 
   useEffect(() => {
-    const timer = window.setTimeout(
-      () => writeStored(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth)),
-      180,
-    );
-    return () => window.clearTimeout(timer);
+    writeStored(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth));
   }, [rightPanelWidth]);
 
   useEffect(() => {

@@ -1,6 +1,12 @@
 import { create } from "zustand";
 
 import { backend } from "@/lib/api";
+import {
+  getPersistedSetting,
+  onPersistedSettingsLoaded,
+  PERSISTED_KEYS,
+  setPersistedSetting,
+} from "@/lib/persistedSettings";
 import type { ReleaseFeed } from "@/types";
 import { useToastStore } from "@/store/toastStore";
 
@@ -55,16 +61,13 @@ export function countUnseenReleases(
 }
 
 const FRESH_MS = 15 * 60 * 1000;
-const SEEN_RELEASES_KEY = "lyricsplus.releases.seen";
 const SEEN_RELEASES_LIMIT = 3000;
 let initPromise: Promise<void> | null = null;
 
-function readSeenReleaseIds(): string[] {
-  if (typeof window === "undefined") return [];
+function parseSeenReleaseIds(raw: string | null): string[] {
+  if (!raw) return [];
   try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(SEEN_RELEASES_KEY) ?? "[]",
-    ) as unknown;
+    const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
     const seen = new Set<string>();
     const ids: string[] = [];
@@ -76,15 +79,6 @@ function readSeenReleaseIds(): string[] {
     return ids.slice(0, SEEN_RELEASES_LIMIT);
   } catch {
     return [];
-  }
-}
-
-function writeSeenReleaseIds(ids: string[]): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SEEN_RELEASES_KEY, JSON.stringify(ids));
-  } catch {
-    // Storage can be unavailable; keep the state in memory for this session.
   }
 }
 
@@ -110,7 +104,9 @@ export const useReleasesStore = create<ReleasesState>((set, get) => ({
   syncing: false,
   followPending: null,
   initialized: false,
-  seenReleaseIds: readSeenReleaseIds(),
+  seenReleaseIds: parseSeenReleaseIds(
+    getPersistedSetting(PERSISTED_KEYS.seenReleases),
+  ),
 
   init: async () => {
     if (get().initialized) return;
@@ -223,9 +219,9 @@ export const useReleasesStore = create<ReleasesState>((set, get) => ({
       if (id && !known.has(id) && !added.has(id)) added.add(id);
     }
     if (added.size === 0) return;
-    // Newest entries first; the cap only limits long-term localStorage growth.
+    // Newest entries first; the cap only limits long-term growth.
     const next = [...added, ...current].slice(0, SEEN_RELEASES_LIMIT);
-    writeSeenReleaseIds(next);
+    setPersistedSetting(PERSISTED_KEYS.seenReleases, JSON.stringify(next));
     set({ seenReleaseIds: next });
   },
 
@@ -238,3 +234,9 @@ export const useReleasesStore = create<ReleasesState>((set, get) => ({
     }
   },
 }));
+
+onPersistedSettingsLoaded((read) => {
+  useReleasesStore.setState({
+    seenReleaseIds: parseSeenReleaseIds(read(PERSISTED_KEYS.seenReleases)),
+  });
+});
