@@ -189,15 +189,17 @@ export function TrackContextMenu() {
       const result = await backend.deleteTrackFile(target.id);
       await usePlayerStore.getState().refreshLibrary();
       usePlayerStore.setState((state) => {
-        const playbackQueue = state.playbackQueue.filter(
-          (item) => item.id !== target.id,
-        );
+        const slots = new Map<number, number>();
+        const playbackQueue = state.playbackQueue.filter((item, index) => {
+          if (item.id === target.id) return false;
+          slots.set(index, slots.size);
+          return true;
+        });
+        const shuffleOrder = state.shuffleOrder.flatMap((slot) => slots.get(slot) ?? []);
         return {
           playbackQueue,
-          queueIndex: Math.max(
-            0,
-            Math.min(state.queueIndex, playbackQueue.length - 1),
-          ),
+          shuffleOrder,
+          queueIndex: slots.get(state.queueIndex) ?? shuffleOrder[0] ?? 0,
         };
       });
 

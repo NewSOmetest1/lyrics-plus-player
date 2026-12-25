@@ -7,7 +7,6 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { motion } from "framer-motion";
 import { CornerDownLeft, Search, X } from "lucide-react";
 import type { LyricsMode, LyricLine } from "@/types";
 import { activeLineIndex, ensureWordTimings } from "@/lib/lrc";
@@ -26,7 +25,6 @@ import { LyricsLine } from "@/components/lyrics/LyricsLine";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
-const EASE = [0.2, 0, 0, 1] as const;
 
 interface LyricsViewerProps {
   mode: LyricsMode;
@@ -39,7 +37,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
   const currentTrack = usePlayerStore((state) => state.currentTrack);
   const lyricsFocus = usePlayerStore((state) => state.lyricsFocus);
   const clearLyricsFocus = usePlayerStore((state) => state.clearLyricsFocus);
-  const position = useSmoothPosition();
+  const position = useSmoothPosition(mode !== "unsynced");
 
   const align = useSettingsStore((state) => state.lyricsAlign);
   const fontSize = useSettingsStore((state) => state.lyricsSize);
@@ -65,7 +63,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
   const lastTrackRef = useRef(currentTrack?.id);
   const intermissionRefs = useRef(new Map<string, HTMLDivElement>());
   const userScrollUntil = useRef(0);
-  const programmaticScrollUntil = useRef(0);
+  const scrollTarget = useRef<number | null>(null);
   const browsingTimer = useRef<number | null>(null);
   const [userBrowsing, setUserBrowsing] = useState(false);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -94,14 +92,14 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
   // Romanization is asynchronous and optional: the first render keeps the
   // original text, then the lazily imported library replaces it. Latin-only
   // lyrics never load the conversion bundles.
-  const [romanizedLines, setRomanizedLines] = useState<LyricLine[] | null>(null);
+  const [romanizedLines, setRomanizedLines] = useState<{ source: LyricLine[]; lines: LyricLine[] } | null>(null);
   useEffect(() => {
     let cancelled = false;
     setRomanizedLines(null);
     if (!romanization || !hasRomanizableText(timedLines)) return;
     void romanizeLines(timedLines)
       .then((result) => {
-        if (!cancelled) setRomanizedLines(result);
+        if (!cancelled) setRomanizedLines({ source: timedLines, lines: result });
       })
       .catch(() => {
         // Keep the original text if a romanizer fails to load.
@@ -111,7 +109,9 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     };
   }, [timedLines, romanization]);
 
-  const displayLines = romanizedLines ?? timedLines;
+  const displayLines = romanization && romanizedLines?.source === timedLines
+    ? romanizedLines.lines
+    : timedLines;
 
   const rows = useMemo(() => buildLyricRows(displayLines), [displayLines]);
 
@@ -261,7 +261,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
       );
       // Native smooth scroll can emit sub-pixel repeats; ignore no-op writes.
       if (Math.abs(container.scrollTop - top) < 1) return;
-      programmaticScrollUntil.current = performance.now() + 1_200;
+      scrollTarget.current = top;
       container.scrollTo({ top, behavior });
     },
     [mode],
@@ -273,7 +273,15 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
    * again, matching the reference player's browse-then-resume behavior.
    */
   const handleUserScroll = useCallback(() => {
-    if (performance.now() < programmaticScrollUntil.current) return;
+    // A long smooth seek can outlast a fixed timeout. Only user input
+    // should suspend auto-centering during that animation.
+    const target = scrollTarget.current;
+    if (target !== null) {
+      if (Math.abs((containerRef.current?.scrollTop ?? 0) - target) < 1) {
+        scrollTarget.current = null;
+      }
+      return;
+    }
     userScrollUntil.current = performance.now() + 2_500;
     setUserBrowsing(true);
     if (browsingTimer.current !== null) {
@@ -398,6 +406,24 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     displayLines.length,
     activeIntermissionId,
   ]);
+
+  // Keep exact row boxes for centering, wrapping, search and scroll jumps.
+  // Only skip painting beyond two viewports, including the blur margin.
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root || compactMode || mode === "unsynced" || rows.length < 40) return;
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute("data-distant", !entry.isIntersecting);
+      }
+    }, { root, rootMargin: "200% 0px" });
+    const elements = root.querySelectorAll<HTMLElement>("[data-index]");
+    elements.forEach((el) => observer.observe(el));
+    return () => {
+      observer.disconnect();
+      elements.forEach((el) => el.removeAttribute("data-distant"));
+    };
+  }, [rows, compactMode, mode]);
 
   const setLineRef = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
@@ -638,27 +664,25 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
             style={{ maxWidth: `${lyricsWidth}px` }}
           >
             {displayLines.map((line, index) => (
-              <motion.p
+              <p
                 key={`${line.text}-${index}`}
                 ref={(element) => {
                   unsyncedRefs.current[index] = element;
-                }}
-                initial={animated ? { opacity: 0, y: 10 } : false}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  duration: 0.4,
-                  delay: animated ? Math.min(index * 0.02, 0.4) : 0,
-                  ease: EASE,
                 }}
                 className={cn(
                   "lyrics-unsynced-line -mx-3 rounded-xl px-3 py-2 font-lyrics font-medium leading-relaxed transition-colors duration-500",
                   focusedLine?.index === index &&
                     "bg-accent/[0.08] ring-1 ring-inset ring-accent/20",
                 )}
-                style={{ textAlign }}
+                style={{
+                  textAlign,
+                  animation: animated
+                    ? `lyric-plain-enter 400ms cubic-bezier(0.2, 0, 0, 1) ${Math.min(index * 20, 400)}ms backwards`
+                    : undefined,
+                }}
               >
                 {line.romanizedText ?? line.text}
-              </motion.p>
+              </p>
             ))}
             {displayLines.length === 0 && (
               <p className="py-20 text-center text-[13px] text-white/30">
@@ -680,6 +704,9 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
         className="lyrics-scroll lyrics-size-context relative h-full overflow-y-auto overflow-x-hidden"
         data-user-scrolling={userBrowsing ? "true" : undefined}
         onScroll={handleUserScroll}
+        onWheel={() => { scrollTarget.current = null; }}
+        onPointerDown={() => { scrollTarget.current = null; }}
+        onKeyDown={() => { scrollTarget.current = null; }}
         style={{
           ...themeVars,
           opacity,
@@ -732,6 +759,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
                 isPlaying={isPlaying}
                 distance={activeIndex >= 0 ? Math.abs(lineIndex - activeIndex) : 0}
                 positionMs={lineActive ? displayPosition : 0}
+                delayMs={effectiveDelay}
                 mode={mode}
                 onSeek={seek}
                 innerRef={setLineRef}

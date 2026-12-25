@@ -1,15 +1,21 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 
 import { app, dialog, nativeImage, shell, type BrowserWindow } from "electron";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import os from "node:os";
 
-import { coverFileNameFromUrl } from "./scanner";
+import { coverFileNameFromUrl, writeCover, writeCoverBytes } from "./scanner";
 import type {
   CoverDownloadRequest,
   CoverDownloadResult,
+  CoverEmbedResult,
   CoverQuality,
   CoverTarget,
+  TrackRecord,
 } from "./types";
+import type { LibraryStore } from "./store";
 
 const IMAGE_HEADERS = {
   "User-Agent":
@@ -111,6 +117,14 @@ function parseRequest(payload: unknown): CoverDownloadRequest {
       referenceCoverUrl:
         typeof target.referenceCoverUrl === "string"
           ? target.referenceCoverUrl
+          : null,
+      trackId:
+        typeof target.trackId === "number" && Number.isFinite(target.trackId)
+          ? target.trackId
+          : null,
+      trackPath:
+        typeof target.trackPath === "string" && target.trackPath.trim()
+          ? target.trackPath.trim()
           : null,
     },
   };
@@ -766,7 +780,7 @@ async function resolveMax(target: CoverTarget): Promise<Candidate | null> {
   return best;
 }
 
-async function resolveCandidate(
+export async function resolveCoverCandidate(
   request: CoverDownloadRequest,
 ): Promise<Candidate> {
   const { target, quality } = request;
@@ -885,7 +899,7 @@ export async function downloadCover(
   window: BrowserWindow | null,
 ): Promise<CoverDownloadResult> {
   const request = parseRequest(payload);
-  const candidate = await resolveCandidate(request);
+  const candidate = await resolveCoverCandidate(request);
   const folder = coversFolder();
   await fs.mkdir(folder, { recursive: true });
 
@@ -938,6 +952,186 @@ export async function downloadCover(
     path: destination,
     displayPath: displayPath(destination),
     folder: displayPath(folder),
+    width: candidate.width,
+    height: candidate.height,
+    source: candidate.source,
+    bytes: candidate.buffer.byteLength,
+  };
+}
+
+function resolveTrackForEmbed(
+  store: LibraryStore,
+  target: CoverTarget,
+): TrackRecord {
+  const byId =
+    typeof target.trackId === "number" ? store.getTrack(target.trackId) : undefined;
+  const byPath = target.trackPath ? store.findByPath(target.trackPath) : undefined;
+  const track = byId ?? byPath;
+  if (!track) {
+    throw new Error("Трек не найден в библиотеке. Обнови библиотеку и попробуй снова.");
+  }
+  if (!existsSync(track.path)) {
+    throw new Error(`Файл трека не найден: ${track.path}`);
+  }
+  return track;
+}
+
+async function runPython(script: string, args: string[]): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("python3", ["-c", script, ...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => reject(error));
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const detail = (stderr || stdout).trim().slice(0, 500);
+      reject(new Error(detail || `python3 exited with code ${code}`));
+    });
+  });
+}
+
+const EMBED_PY = String.raw`
+import sys, base64, os
+path, image_path, mime = sys.argv[1], sys.argv[2], sys.argv[3]
+data = open(image_path, 'rb').read()
+ext = os.path.splitext(path)[1].lower()
+
+if ext == '.flac':
+    from mutagen.flac import FLAC, Picture
+    audio = FLAC(path)
+    audio.clear_pictures()
+    pic = Picture()
+    pic.type = 3
+    pic.mime = mime
+    pic.desc = ''
+    pic.data = data
+    if mime == 'image/png':
+        # width/height/depth are optional but nice; mutagen can leave 0
+        pass
+    audio.add_picture(pic)
+    audio.save()
+
+elif ext == '.mp3':
+    from mutagen.id3 import ID3, APIC, ID3NoHeaderError
+    try:
+        tags = ID3(path)
+    except ID3NoHeaderError:
+        tags = ID3()
+    tags.delall('APIC')
+    tags.add(APIC(encoding=3, mime=mime, type=3, desc='', data=data))
+    tags.save(path)
+
+elif ext in ('.m4a', '.mp4', '.aac', '.alac'):
+    from mutagen.mp4 import MP4, MP4Cover
+    audio = MP4(path)
+    if mime == 'image/png':
+        fmt = MP4Cover.FORMAT_PNG
+    elif mime in ('image/jpeg', 'image/jpg'):
+        fmt = MP4Cover.FORMAT_JPEG
+    else:
+        # convert unsupported container formats to jpeg via Pillow
+        from PIL import Image
+        import io
+        im = Image.open(io.BytesIO(data)).convert('RGB')
+        out = io.BytesIO()
+        im.save(out, format='JPEG', quality=95)
+        data = out.getvalue()
+        fmt = MP4Cover.FORMAT_JPEG
+    audio['covr'] = [MP4Cover(data, imageformat=fmt)]
+    audio.save()
+
+elif ext in ('.ogg', '.oga'):
+    from mutagen.oggvorbis import OggVorbis
+    from mutagen.flac import Picture
+    audio = OggVorbis(path)
+    pic = Picture()
+    pic.type = 3
+    pic.mime = mime
+    pic.desc = ''
+    pic.data = data
+    encoded = base64.b64encode(pic.write()).decode('ascii')
+    audio['metadata_block_picture'] = [encoded]
+    audio.save()
+
+elif ext == '.opus':
+    from mutagen.oggopus import OggOpus
+    from mutagen.flac import Picture
+    audio = OggOpus(path)
+    pic = Picture()
+    pic.type = 3
+    pic.mime = mime
+    pic.desc = ''
+    pic.data = data
+    encoded = base64.b64encode(pic.write()).decode('ascii')
+    audio['metadata_block_picture'] = [encoded]
+    audio.save()
+
+else:
+    raise SystemExit(f'Unsupported format for embedding: {ext}')
+`;
+
+async function embedCoverIntoFile(
+  trackPath: string,
+  candidate: Candidate,
+): Promise<void> {
+  const tmp = path.join(
+    os.tmpdir(),
+    `lyrics-plus-cover-${randomUUID()}.${candidate.extension}`,
+  );
+  await fs.writeFile(tmp, candidate.buffer);
+  try {
+    await runPython(EMBED_PY, [trackPath, tmp, candidate.mime]);
+  } finally {
+    await fs.unlink(tmp).catch(() => undefined);
+  }
+}
+
+export async function embedBestCover(
+  payload: unknown,
+  store: LibraryStore,
+  coversDir: string,
+): Promise<CoverEmbedResult> {
+  const request = parseRequest(payload);
+  const track = resolveTrackForEmbed(store, request.target);
+  const candidate = await resolveCoverCandidate(request);
+
+  await embedCoverIntoFile(track.path, candidate);
+
+  // Refresh cache artwork (content-addressed) and point the track at it.
+  const variants = writeCover(coversDir, {
+    format: candidate.mime,
+    data: candidate.buffer,
+  });
+  const stat = await fs.stat(track.path);
+  const coverPath = variants?.card ?? null;
+  const coverFullPath = variants?.display ?? coverPath;
+  // Keep palette source stable by using the new full cover as source.
+  store.setTrackCoverPaths(track.id, coverPath, coverFullPath, coverFullPath);
+  store.setFileMetadata(track.path, path.basename(track.path), stat.mtimeMs);
+  const updated = store.getTrack(track.id);
+  if (updated) {
+    updated.fileSize = stat.size;
+    updated.modifiedAt = stat.mtimeMs;
+    // Force next scan to trust fresh metadata by keeping fields consistent.
+    store.upsertTrack(updated);
+  }
+  store.save();
+
+  return {
+    trackId: track.id,
+    coverPath,
+    coverFullPath,
     width: candidate.width,
     height: candidate.height,
     source: candidate.source,

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import PaletteWorker from "@/lib/coverPalette.worker?worker&inline";
 import type { Palette } from "@/types";
 import { extractPalette, paletteFromHash } from "@/lib/colors";
 
@@ -13,6 +14,50 @@ const PALETTE_CACHE_LIMIT = 200;
 
 const paletteCache = new Map<string, Palette>();
 const pendingPalettes = new Map<string, Promise<Palette | null>>();
+
+let worker: Worker | null = null;
+let nextId = 0;
+const jobs = new Map<number, (palette: Palette | null) => void>();
+
+function paletteWorker(): Worker {
+  if (worker) return worker;
+  const instance = new PaletteWorker();
+  instance.onmessage = ({ data }: MessageEvent<{ id: number; palette: Palette | null }>) => {
+    jobs.get(data.id)?.(data.palette);
+    jobs.delete(data.id);
+  };
+  instance.onerror = instance.onmessageerror = () => {
+    instance.terminate();
+    worker = null;
+    for (const finish of jobs.values()) finish(null);
+    jobs.clear();
+  };
+  worker = instance;
+  return instance;
+}
+
+async function readPalette(image: HTMLImageElement): Promise<Palette> {
+  if (typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(image);
+      const palette = await new Promise<Palette | null>((resolve) => {
+        const id = ++nextId;
+        jobs.set(id, resolve);
+        try {
+          paletteWorker().postMessage({ id, bitmap }, [bitmap]);
+        } catch {
+          jobs.delete(id);
+          bitmap.close();
+          resolve(null);
+        }
+      });
+      if (palette) return palette;
+    } catch {
+      // Older runtimes may not support worker creation or bitmap transfer.
+    }
+  }
+  return extractPalette(image);
+}
 
 function rememberPalette(url: string, palette: Palette): void {
   if (paletteCache.size >= PALETTE_CACHE_LIMIT) {
@@ -34,9 +79,9 @@ function loadPalette(url: string): Promise<Palette | null> {
     image.crossOrigin = "anonymous";
     image.decoding = "async";
 
-    image.onload = () => {
+    image.onload = async () => {
       try {
-        const palette = extractPalette(image);
+        const palette = await readPalette(image);
         rememberPalette(url, palette);
         resolve(palette);
       } catch {

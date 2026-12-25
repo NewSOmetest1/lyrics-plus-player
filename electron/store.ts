@@ -5,6 +5,8 @@ import path from "node:path";
 import type { CachedLyrics, LibraryData, LyricsSearchResult, TrackFileDeleteResult, TrackRecord } from "./types";
 import { searchCachedLyrics } from "./lyrics-search";
 
+const compareLibraryText = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
+
 const EMPTY: LibraryData = {
   version: 1,
   tracks: [],
@@ -306,13 +308,13 @@ export class LibraryStore {
 
   getTracks(): TrackRecord[] {
     return [...this.data.tracks].sort((a, b) => {
-      const byArtist = a.artist.localeCompare(b.artist, undefined, { sensitivity: "base" });
+      const byArtist = compareLibraryText(a.artist, b.artist);
       if (byArtist !== 0) return byArtist;
-      const byAlbum = a.album.localeCompare(b.album, undefined, { sensitivity: "base" });
+      const byAlbum = compareLibraryText(a.album, b.album);
       if (byAlbum !== 0) return byAlbum;
       const byTrack = (a.trackNo ?? 0) - (b.trackNo ?? 0);
       if (byTrack !== 0) return byTrack;
-      return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+      return compareLibraryText(a.title, b.title);
     });
   }
 

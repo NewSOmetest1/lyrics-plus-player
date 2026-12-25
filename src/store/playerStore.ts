@@ -259,6 +259,7 @@ interface PlayerState {
   muted: boolean;
   repeat: RepeatMode;
   shuffle: boolean;
+  shuffleOrder: number[];
 
   lyrics: LyricLine[];
   lyricsRaw: string;
@@ -276,7 +277,7 @@ interface PlayerState {
     track: Track,
     startMs?: number,
     queue?: Track[],
-    options?: { forceStream?: boolean },
+    options?: { forceStream?: boolean; queueIndex?: number },
   ) => Promise<void>;
   togglePlay: () => Promise<void>;
   /** Pause main playback without toggling it back on. */
@@ -494,6 +495,38 @@ function ensurePlayableTrack(
   }
 }
 
+// Queue slots, not track IDs, identify repeated entries. Keep the backing
+// queue in its original order so disabling shuffle restores it immediately.
+function shuffleSlots(length: number, current: number): number[] {
+  const slots = Array.from({ length }, (_, index) => index);
+  if (length < 2) return slots;
+  [slots[0], slots[current]] = [slots[current], slots[0]];
+  for (let i = length - 1; i > 1; i--) {
+    const j = 1 + Math.floor(Math.random() * i);
+    [slots[i], slots[j]] = [slots[j], slots[i]];
+  }
+  return slots;
+}
+
+function queueSlot(queue: Track[], track: Track, preferred?: number): number {
+  if (preferred !== undefined && queue[preferred]?.id === track.id) return preferred;
+  return Math.max(0, queue.findIndex((item) => item.id === track.id));
+}
+
+function refreshedQueue(state: PlayerState, tracks: Track[]) {
+  const wasLibrary = state.playbackQueue.length === state.tracks.length &&
+    state.playbackQueue.every((track, index) => track.id === state.tracks[index].id);
+  const playbackQueue = wasLibrary ? tracks : state.playbackQueue;
+  const queueIndex = state.currentTrack
+    ? queueSlot(playbackQueue, state.currentTrack, state.queueIndex)
+    : 0;
+  const changed = state.shuffleOrder.length !== playbackQueue.length || queueIndex !== state.queueIndex;
+  const shuffleOrder = state.shuffle && changed
+    ? shuffleSlots(playbackQueue.length, queueIndex)
+    : state.shuffleOrder;
+  return { playbackQueue, queueIndex, shuffleOrder };
+}
+
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   initialized: false,
   tracks: [],
@@ -532,6 +565,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   muted: false,
   repeat: "off",
   shuffle: false,
+  shuffleOrder: [],
 
   lyrics: [],
   lyricsRaw: "",
@@ -597,11 +631,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   playTrack: async (track, startMs = 0, queue, options) => {
     const request = ++playRequest;
+    // A stream may take seconds to resolve before loadLyrics starts.
+    ++lyricsRequest;
+    cancelLyricsDebounce();
     const { tracks, view: currentView } = get();
     if (currentView !== "player" && currentView !== "karaoke") {
       get().navigate({ type: "karaoke" });
     }
-    let playbackQueue = queue && queue.length > 0 ? queue : tracks;
+    const playbackQueue = queue?.length ? queue : track.isStream || !tracks.length ? [track] : tracks;
+    const queueIndex = queueSlot(playbackQueue, track, options?.queueIndex);
+    const { shuffle, shuffleOrder } = get();
     let playable = track;
     const start = Math.max(0, Math.min(startMs, track.durationMs || startMs));
 
@@ -613,10 +652,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({
       currentTrack: playable,
       playbackQueue,
-      queueIndex: Math.max(
-        0,
-        playbackQueue.findIndex((item) => item.id === track.id),
-      ),
+      queueIndex,
+      shuffleOrder: shuffle && (options?.queueIndex === undefined || shuffleOrder.length !== playbackQueue.length)
+        ? shuffleSlots(playbackQueue.length, queueIndex)
+        : shuffleOrder,
       view: currentView === "karaoke" ? "karaoke" : "player",
       durationMs: track.durationMs,
       positionMs: start,
@@ -659,13 +698,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         return;
       }
 
-      playbackQueue = playbackQueue.map((item) =>
-        item.id === playable.id ? playable : item,
-      );
       const latest = get();
       set({
         currentTrack: playable,
-        playbackQueue,
+        playbackQueue: latest.playbackQueue.map((item) =>
+          item.id === playable.id ? playable : item,
+        ),
         streamLoading: false,
         durationMs: playable.durationMs,
       });
@@ -676,6 +714,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         return;
       }
     }
+
+    if (!playable.isStream) void get().loadLyrics(playable);
 
     const startAt =
       get().currentTrack?.id === playable.id ? get().positionMs : start;
@@ -699,14 +739,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           : String(error),
       });
     }
-    if (request === playRequest) void get().loadLyrics(playable);
+    if (request === playRequest && playable.isStream) void get().loadLyrics(playable);
   },
 
   togglePlay: async () => {
     const { currentTrack, tracks, positionMs, durationMs, streamLoading } = get();
     if (!currentTrack) {
-      const first = tracks[0];
-      if (first) await get().playTrack(first);
+      const queue = get().playbackQueue;
+      const first = queue[0] ?? tracks[0];
+      if (first) await get().playTrack(first, 0, queue);
       return;
     }
     // A click during resolution only flips the intent. The resolver reads it
@@ -731,7 +772,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         { ...currentTrack, path: "", streamExpiresAt: null },
         positionMs,
         queue.length > 0 ? queue : [currentTrack],
-        { forceStream: true },
+        { forceStream: true, queueIndex: get().queueIndex },
       );
       return;
     }
@@ -745,7 +786,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       // (for example right after startup or a library scan).
       const snapshot = await backend.getPlaybackState();
       if (!snapshot.path || snapshot.path !== currentTrack.path) {
-        await get().playTrack(currentTrack, positionMs);
+        const { playbackQueue, queueIndex } = get();
+        await get().playTrack(currentTrack, positionMs, playbackQueue, { queueIndex });
         return;
       }
 
@@ -788,7 +830,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   next: async (auto = false) => {
-    const { tracks, playbackQueue, queueIndex, repeat, shuffle } = get();
+    const { tracks, playbackQueue, queueIndex, repeat, shuffleOrder } = get();
     const queue = playbackQueue.length > 0 ? playbackQueue : tracks;
     if (queue.length === 0) return;
 
@@ -803,15 +845,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
 
-    let index: number;
-    if (shuffle && queue.length > 1) {
-      do {
-        index = Math.floor(Math.random() * queue.length);
-      } while (index === queueIndex);
-    } else {
-      index = queueIndex + 1;
-    }
-
+    const position = shuffleOrder.length ? shuffleOrder.indexOf(queueIndex) : queueIndex;
+    let index = position + 1;
     if (index >= queue.length) {
       if (repeat === "all" || !auto) {
         index = 0;
@@ -822,22 +857,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
     }
 
-    const track = queue[index];
-    if (track) await get().playTrack(track, 0, queue);
+    const slot = shuffleOrder[index] ?? index;
+    const track = queue[slot];
+    if (track) await get().playTrack(track, 0, queue, { queueIndex: slot });
   },
 
   prev: async () => {
-    const { tracks, playbackQueue, queueIndex, repeat, positionMs } = get();
+    const { tracks, playbackQueue, queueIndex, repeat, shuffleOrder, positionMs } = get();
     const queue = playbackQueue.length > 0 ? playbackQueue : tracks;
     if (queue.length === 0) return;
     if (positionMs > 3_000) {
       get().seek(0);
       return;
     }
-    let index = queueIndex - 1;
+    let index = (shuffleOrder.length ? shuffleOrder.indexOf(queueIndex) : queueIndex) - 1;
     if (index < 0) index = repeat === "all" ? queue.length - 1 : 0;
-    const track = queue[index];
-    if (track) await get().playTrack(track, 0, queue);
+    const slot = shuffleOrder[index] ?? index;
+    const track = queue[slot];
+    if (track) await get().playTrack(track, 0, queue, { queueIndex: slot });
   },
 
   seek: (positionMs) => {
@@ -874,14 +911,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ repeat: next });
   },
 
-  toggleShuffle: () => set({ shuffle: !get().shuffle }),
+  toggleShuffle: () => get().setShuffle(!get().shuffle),
 
-  setShuffle: (shuffle) => set({ shuffle }),
+  setShuffle: (shuffle) => {
+    const { playbackQueue, queueIndex } = get();
+    set({
+      shuffle,
+      shuffleOrder: shuffle ? shuffleSlots(playbackQueue.length, queueIndex) : [],
+    });
+  },
 
   addToQueue: (track) => {
     const { playbackQueue, queueIndex, currentTrack, tracks } = get();
     if (!currentTrack) {
-      set({ playbackQueue: [track], queueIndex: 0 });
+      const next = [...playbackQueue, track];
+      set({ playbackQueue: next, queueIndex: 0, shuffleOrder: get().shuffle ? shuffleSlots(next.length, 0) : [] });
       useToastStore.getState().push({
         kind: "success",
         title: "Added to queue",
@@ -893,7 +937,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const insertAt = Math.min(queue.length, queueIndex + 1);
     const next = [...queue];
     next.splice(insertAt, 0, track);
-    set({ playbackQueue: next });
+    const { shuffle, shuffleOrder } = get();
+    const order = shuffleOrder.map((slot) => slot >= insertAt ? slot + 1 : slot);
+    if (shuffle) order.splice(order.indexOf(queueIndex) + 1, 0, insertAt);
+    set({ playbackQueue: next, shuffleOrder: order });
     useToastStore.getState().push({
       kind: "success",
       title: "Added to queue",
@@ -902,7 +949,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   loadLyrics: async (track, force = false) => {
+    if (get().currentTrack?.id !== track.id) return;
     const request = ++lyricsRequest;
+    const isCurrent = () =>
+      request === lyricsRequest && get().currentTrack?.id === track.id;
     // Clear immediately: old karaoke must never survive a track switch.
     set({
       lyricsStatus: "loading",
@@ -913,11 +963,18 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       lyricsInstrumental: false,
     });
 
-    await waitForLyricsDebounce();
-    if (request !== lyricsRequest) return;
-
+    // Start the provider deadline in parallel with the read-only cache probe.
+    const deadline = waitForLyricsDebounce();
     try {
-      const payload = track.isStream
+      const cached = !force && !track.isStream && typeof track.id === "number"
+        ? await backend.cachedLyrics(track.id).catch(() => null)
+        : null;
+      if (!isCurrent()) return;
+      if (cached) cancelLyricsDebounce();
+      else await deadline;
+      if (!isCurrent()) return;
+
+      const payload = cached ?? (track.isStream
         ? await backend.getStreamLyrics({
             trackId: track.streamSpotifyId ?? track.spotifyTrackId ?? "",
             title: track.title,
@@ -928,8 +985,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         : await backend.getLyrics(
             typeof track.id === "number" ? track.id : 0,
             force,
-          );
-      if (request !== lyricsRequest) return;
+          ));
+      if (!isCurrent()) return;
 
       if (payload.instrumental) {
         set({
@@ -973,7 +1030,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         lyricsMode: "unsynced",
       });
     } catch (error) {
-      if (request !== lyricsRequest) return;
+      if (!isCurrent()) return;
       set({
         lyricsStatus: "error",
         lyrics: [],
@@ -1297,25 +1354,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const summary = await backend.scanLibrary(paths, (progress) =>
         set({ scanProgress: progress }),
       );
-      const previous = get();
       const tracks = await backend.getTracks();
+      const previous = get();
       const current = previous.currentTrack;
-      const queueWasLibrary =
-        previous.playbackQueue.length === previous.tracks.length &&
-        previous.playbackQueue.every(
-          (track, index) => track.id === previous.tracks[index]?.id,
-        );
-      const playbackQueue = queueWasLibrary ? tracks : previous.playbackQueue;
-      const queueIndex = current
-        ? Math.max(0, playbackQueue.findIndex((track) => track.id === current.id))
-        : 0;
-
       set({
         tracks,
-        playbackQueue,
+        ...refreshedQueue(previous, tracks),
         scanning: false,
         scanProgress: null,
-        queueIndex,
       });
 
       if (!current && tracks[0]) {
@@ -1345,25 +1391,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     try {
       const tracks = await backend.getTracks();
       const previous = get();
-      const queueWasLibrary =
-        previous.playbackQueue.length === previous.tracks.length &&
-        previous.playbackQueue.every(
-          (track, index) => track.id === previous.tracks[index]?.id,
-        );
-      const playbackQueue = queueWasLibrary ? tracks : previous.playbackQueue;
       const current = previous.currentTrack
         ? tracks.find((track) => track.id === previous.currentTrack?.id) ??
           previous.currentTrack
         : null;
-      const queueIndex = current
-        ? Math.max(0, playbackQueue.findIndex((track) => track.id === current.id))
-        : 0;
-      set({
-        tracks,
-        currentTrack: current,
-        playbackQueue,
-        queueIndex,
-      });
+      set({ tracks, currentTrack: current, ...refreshedQueue(previous, tracks) });
       // Liked/Spotify rows resolve local availability from their own snapshot.
       // Re-running the match after any library change keeps statuses live
       // without a page reload.
@@ -1412,11 +1444,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const remaining = snapshot.durationMs - snapshot.positionMs;
     if (remaining <= 0 || remaining > crossfadeDuration * 1000) return;
 
-    const { playbackQueue, queueIndex, repeat, shuffle, tracks } = get();
+    const { playbackQueue, queueIndex, repeat, shuffleOrder, tracks } = get();
     const queue = playbackQueue.length > 0 ? playbackQueue : tracks;
     if (queue.length < 2 || repeat === "one") return;
-    const hasNext =
-      shuffle || queueIndex < queue.length - 1 || repeat === "all";
+    const position = shuffleOrder.length ? shuffleOrder.indexOf(queueIndex) : queueIndex;
+    const hasNext = position < queue.length - 1 || repeat === "all";
     if (!hasNext) return;
 
     crossfadeArmedFor = null;
@@ -1464,14 +1496,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         state.currentTrack.spotifyTrackId === spotifyId)
     ) {
       if (!state.isPlaying) {
-        const index = queue.findIndex((item) => item.id === local.id);
+        const index = queueSlot(queue, local, state.queueIndex);
         set({
           currentTrack: local,
           playbackQueue: queue,
-          queueIndex: index >= 0 ? index : state.queueIndex,
+          queueIndex: index,
           durationMs: local.durationMs,
           streamLoading: false,
         });
+        void get().loadLyrics(local);
         return;
       }
       set({ playbackQueue: queue });

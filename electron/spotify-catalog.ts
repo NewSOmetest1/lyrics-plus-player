@@ -595,6 +595,7 @@ export class SpotifyCatalogService {
   private partnerClient: SpotifyWebClient | null = null;
   private partnerKey = "";
   private readonly cache = new Map<string, Cached<unknown>>();
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly deps: SpotifyWebDeps,
@@ -619,8 +620,27 @@ export class SpotifyCatalogService {
   }
 
   private remember<T>(key: string, value: T): T {
+    // Refresh insertion order so the first entry has the earliest expiry.
+    this.cache.delete(key);
     this.cache.set(key, { at: Date.now(), value });
+    if (!this.expiryTimer) this.scheduleExpiry();
     return value;
+  }
+
+  private scheduleExpiry(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.cache) {
+      const remaining = entry.at + CACHE_MS + 1 - now;
+      if (remaining > 0) {
+        this.expiryTimer = setTimeout(() => {
+          this.expiryTimer = null;
+          this.scheduleExpiry();
+        }, remaining);
+        this.expiryTimer.unref();
+        return;
+      }
+      this.cache.delete(key);
+    }
   }
 
   private async credentials(): Promise<Credentials> {
@@ -1816,6 +1836,8 @@ export class SpotifyCatalogService {
     this.partnerClient?.dispose();
     this.partnerClient = null;
     this.partnerKey = "";
+    if (this.expiryTimer) clearTimeout(this.expiryTimer);
+    this.expiryTimer = null;
     this.cache.clear();
   }
 }

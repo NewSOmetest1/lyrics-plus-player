@@ -1,56 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { backend } from "@/lib/api";
 import { usePlayerStore } from "@/store/playerStore";
 
-/**
- * Interpolates the 100 ms backend position for karaoke highlighting at 10 Hz.
- *
- * The anchor is only moved when the backend position catches up or jumps
- * (seek / track change), so the karaoke sweep never stutters backwards between
- * IPC packets. No requestAnimationFrame loop: hidden windows must stay cheap.
- */
-export function useSmoothPosition(): number {
-  const positionMs = usePlayerStore((state) => state.positionMs);
-  const isPlaying = usePlayerStore((state) => state.isPlaying);
-  const durationMs = usePlayerStore((state) => state.durationMs);
-  const [smooth, setSmooth] = useState(positionMs);
-  const anchor = useRef({ base: positionMs, at: performance.now() });
+// React only needs the transport updates. Moving elements sample the active
+// media clock on a shared frame, including while buffering or crossfading.
+export function useSmoothPosition(enabled: boolean): number {
+  return usePlayerStore((state) => enabled ? state.positionMs : 0);
+}
 
-  useEffect(() => {
-    const now = performance.now();
-    if (!isPlaying) {
-      anchor.current = { base: positionMs, at: now };
-      setSmooth(positionMs);
-      return;
+type Frame = (now: number, positionMs: number) => void;
+const listeners = new Set<Frame>();
+let pending: number | null = null;
+
+function draw(now: number) {
+  pending = null;
+  const { currentTrack, isPlaying, positionMs, durationMs } = usePlayerStore.getState();
+  const actual = currentTrack && isPlaying ? backend.visualPosition(currentTrack.path) : null;
+  const position = Math.max(0, Math.min(actual ?? positionMs, durationMs || Infinity));
+  for (const listener of listeners) listener(now, position);
+  if (listeners.size && pending === null) pending = requestAnimationFrame(draw);
+}
+
+export function onPlaybackFrame(listener: Frame): () => void {
+  listeners.add(listener);
+  if (pending === null) pending = requestAnimationFrame(draw);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size && pending !== null) {
+      cancelAnimationFrame(pending);
+      pending = null;
     }
-
-    const predicted = anchor.current.base + (now - anchor.current.at);
-    const drift = positionMs - predicted;
-
-    if (drift < -90 || drift > 260) {
-      anchor.current = { base: positionMs, at: now };
-      setSmooth(positionMs);
-    } else {
-      // Keep the interpolated (slightly ahead) value, but re-anchor to the
-      // authoritative backend clock to avoid unbounded drift.
-      anchor.current = { base: Math.max(positionMs, predicted), at: now };
-    }
-  }, [positionMs, isPlaying]);
-
-  useEffect(() => {
-    if (!isPlaying) {
-      setSmooth(anchor.current.base);
-      return;
-    }
-
-    let frame = 0;
-    const tick = () => {
-      const { base, at } = anchor.current;
-      const next = base + (performance.now() - at);
-      setSmooth(durationMs > 0 ? Math.min(next, durationMs) : next);
-    };
-    frame = window.setInterval(tick, 100);
-    return () => window.clearInterval(frame);
-  }, [isPlaying, durationMs]);
-
-  return smooth;
+  };
 }

@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ListMusic, Pause, Play, X } from "lucide-react";
 import { usePlayerStore } from "@/store/playerStore";
@@ -7,13 +8,20 @@ import { formatTime } from "@/lib/format";
 import { CoverArt } from "@/components/ui/CoverArt";
 import { ArtistLinks } from "@/components/artists/ArtistLinks";
 import { openLocalTrackAlbum } from "@/lib/navigationTargets";
+import { VirtualRowList } from "@/components/library/VirtualRowList";
 import { EqualizerBars } from "@/components/ui/EqualizerBars";
 
 const EASE = [0.2, 0, 0, 1] as const;
 
+// 32px cover and 6px vertical padding on each side.
+const QUEUE_ROW_HEIGHT = 44;
+
 export function QueuePanel() {
+  const scrollRef = useRef<HTMLDivElement>(null);
   const open = usePlayerStore((state) => state.queueOpen);
   const tracks = usePlayerStore((state) => state.playbackQueue);
+  const queueIndex = usePlayerStore((state) => state.queueIndex);
+  const order = usePlayerStore((state) => state.shuffleOrder);
   const current = usePlayerStore((state) => state.currentTrack);
   const isPlaying = usePlayerStore((state) => state.isPlaying);
   const playTrack = usePlayerStore((state) => state.playTrack);
@@ -92,73 +100,80 @@ export function QueuePanel() {
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto p-2">
-              {tracks.map((track, index) => {
-                const active = track.id === current?.id;
-                return (
-                  <div
-                    key={`${track.id}-${index}`}
-                    onClick={() => void playTrack(track, 0, tracks)}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      openMenu(track, event.clientX, event.clientY);
-                    }}
-                    className={cn(
-                      "queue-track-row group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition",
-                      active && "is-active bg-white/[0.07]",
-                    )}
-                  >
-                    <span className="w-4 shrink-0 text-center text-[9px] tabular-nums text-white/20">
-                      {active && isPlaying ? (
-                        <EqualizerBars playing className="h-3 justify-center" />
-                      ) : (
-                        index + 1
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void playTrack(track, 0, tracks);
+            <div ref={scrollRef} className="flex-1 overflow-y-auto p-2">
+              <VirtualRowList
+                scrollRef={scrollRef}
+                count={tracks.length}
+                rowHeight={QUEUE_ROW_HEIGHT}
+                getKey={(index) => order[index] ?? index}
+                renderRow={(index) => {
+                  const slot = order[index] ?? index;
+                  const track = tracks[slot];
+                  const active = current !== null && slot === queueIndex;
+                  return (
+                    <div
+                      onClick={() => void playTrack(track, 0, tracks, { queueIndex: slot })}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        openMenu(track, event.clientX, event.clientY);
                       }}
-                      aria-label={`Play ${track.title}`}
-                      className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                      className={cn(
+                        "queue-track-row group flex h-full w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition",
+                        active && "is-active bg-white/[0.07]",
+                      )}
                     >
-                      <CoverArt
-                        track={track}
-                        className="h-8 w-8 shrink-0 rounded-md"
-                        showInitials={false}
-                      />
-                    </button>
-                    <div className="min-w-0 flex-1">
+                      <span className="w-4 shrink-0 text-center text-[9px] tabular-nums text-white/20">
+                        {active && isPlaying ? (
+                          <EqualizerBars playing className="h-3 justify-center" />
+                        ) : (
+                          index + 1
+                        )}
+                      </span>
                       <button
                         type="button"
                         onClick={(event) => {
                           event.stopPropagation();
-                          void openLocalTrackAlbum(track, () => {
-                            void playTrack(track, 0, tracks);
-                          });
+                          void playTrack(track, 0, tracks, { queueIndex: slot });
                         }}
-                        onDoubleClick={(event) => event.stopPropagation()}
-                        title={track.title}
-                        className={cn(
-                          "block max-w-full truncate text-left text-[11px] font-medium transition hover:underline hover:decoration-white/20 hover:underline-offset-2",
-                          active ? "text-accent" : "text-white/65 group-hover:text-white",
-                        )}
+                        aria-label={`Play ${track.title}`}
+                        className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                       >
-                        {track.title}
+                        <CoverArt
+                          track={track}
+                          className="h-8 w-8 shrink-0 rounded-md"
+                          showInitials={false}
+                        />
                       </button>
-                      <ArtistLinks
-                        artistString={track.artist}
-                        className="block truncate text-[9.5px] text-white/25"
-                      />
+                      <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void openLocalTrackAlbum(track, () => {
+                              void playTrack(track, 0, tracks, { queueIndex: slot });
+                            });
+                          }}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                          title={track.title}
+                          className={cn(
+                            "block max-w-full truncate text-left text-[11px] font-medium transition hover:underline hover:decoration-white/20 hover:underline-offset-2",
+                            active ? "text-accent" : "text-white/65 group-hover:text-white",
+                          )}
+                        >
+                          {track.title}
+                        </button>
+                        <ArtistLinks
+                          artistString={track.artist}
+                          className="block truncate text-[9.5px] text-white/25"
+                        />
+                      </div>
+                      <span className="text-[9px] tabular-nums text-white/20">
+                        {formatTime(track.durationMs)}
+                      </span>
                     </div>
-                    <span className="text-[9px] tabular-nums text-white/20">
-                      {formatTime(track.durationMs)}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                }}
+              />
             </div>
           </motion.aside>
         </>

@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Disc3,
   FileText,
@@ -65,12 +65,24 @@ export function NowPlayingView() {
   const romanization = useSettingsStore((state) => state.lyricsRomanization);
   const updateSettings = useSettingsStore((state) => state.update);
   const romanizable = status === "ready" && hasRomanizableText(lyrics);
+  const trackId = track?.id ?? null;
+  const [loadingId, setLoadingId] = useState<typeof trackId>(null);
+  // The outgoing transition used to occupy the first 200 ms. Keep the
+  // indicator for slower lookups without making a cache hit wait for it.
+  useEffect(() => {
+    if (status !== "loading") {
+      setLoadingId(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setLoadingId(trackId), 200);
+    return () => window.clearTimeout(timer);
+  }, [status, trackId]);
 
   const effectiveMode = !synced && mode !== "unsynced" ? "unsynced" : mode;
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
-      <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 px-6 pb-2 pt-4">
+    <div className="lyrics-surface relative flex h-full min-h-0 flex-col">
+      <div className="lyrics-toolbar grid shrink-0 items-center gap-4 px-6 pb-2 pt-4">
         <span aria-hidden="true" />
 
         <LyricsTabs
@@ -79,7 +91,7 @@ export function NowPlayingView() {
           onChange={setLyricsMode}
         />
 
-        <div className="flex shrink-0 items-center justify-end gap-1.5 justify-self-end">
+        <div className="lyrics-actions flex shrink-0 flex-wrap items-center justify-end gap-1.5 justify-self-end">
           {status === "ready" && (
             <>
               {source && (
@@ -127,8 +139,8 @@ export function NowPlayingView() {
       </div>
 
       <div className="relative min-h-0 flex-1">
-        <AnimatePresence mode="wait" initial={false}>
-          {status === "loading" && (
+        <AnimatePresence key={trackId ?? "none"} mode="wait" initial={false}>
+          {status === "loading" && loadingId === trackId && (
             <motion.div
               key="loading"
               initial={{ opacity: 0, y: 8 }}
@@ -218,30 +230,30 @@ export function NowPlayingView() {
         </AnimatePresence>
       </div>
 
-      <div className="flex shrink-0 items-center justify-center gap-4 px-6 pb-3 text-[9.5px] text-white/20">
+      <div className="lyrics-shortcuts flex shrink-0 items-center justify-center gap-4 px-6 pb-3 text-[9.5px] text-white/45">
         <span>
-          <kbd className="rounded border border-white/10 bg-white/[0.04] px-1 py-0.5 font-sans text-[9px] text-white/35">
+          <kbd className="rounded border border-white/10 bg-white/[0.04] px-1 py-0.5 font-sans text-[9px] text-white/60">
             Space
           </kbd>{" "}
           play / pause
         </span>
         <span className="text-white/10">·</span>
         <span className="inline-flex items-center gap-1.5">
-          <kbd className="inline-flex h-[17px] items-center justify-center rounded border border-white/10 bg-white/[0.04] px-1 text-white/35">
+          <kbd className="inline-flex h-[17px] items-center justify-center rounded border border-white/10 bg-white/[0.04] px-1 text-white/60">
             <MousePointerClick className="h-2.5 w-2.5" aria-hidden="true" />
           </kbd>
           Click a line to jump
         </span>
         <span className="text-white/10">·</span>
         <span>
-          <kbd className="rounded border border-white/10 bg-white/[0.04] px-1 py-0.5 font-sans text-[9px] text-white/35">
+          <kbd className="rounded border border-white/10 bg-white/[0.04] px-1 py-0.5 font-sans text-[9px] text-white/60">
             Ctrl F
           </kbd>{" "}
           search
         </span>
         <span className="text-white/10">·</span>
         <span>
-          <kbd className="rounded border border-white/10 bg-white/[0.04] px-1 py-0.5 font-sans text-[9px] text-white/35">
+          <kbd className="rounded border border-white/10 bg-white/[0.04] px-1 py-0.5 font-sans text-[9px] text-white/60">
             F
           </kbd>{" "}
           immersive

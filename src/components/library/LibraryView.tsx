@@ -17,9 +17,10 @@ import {
   X,
 } from "lucide-react";
 import type { LibrarySection, Track } from "@/types";
+import { buildAlbumGroups } from "@/lib/artists";
 import { isDesktop } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { formatCount, formatTime, formatTimeLong } from "@/lib/format";
+import { formatCount, formatTimeLong } from "@/lib/format";
 import {
   TRACK_SORT_LABELS,
   TRACK_SORT_MODES,
@@ -117,10 +118,6 @@ export function LibraryView() {
     sortState.mode === "shuffle" ? shuffleSeed : 0
   }`;
 
-  const playFromList = useCallback((track: Track) => {
-    void usePlayerStore.getState().playTrack(track);
-  }, []);
-
   useEffect(() => {
     const focusSearch = () => {
       window.setTimeout(() => inputRef.current?.focus(), 80);
@@ -152,27 +149,22 @@ export function LibraryView() {
     if (scroller) scroller.scrollTop = 0;
   }, [sortSignature, librarySection]);
 
+  const albums = useMemo(() => buildAlbumGroups(tracks), [tracks]);
   const stats = useMemo(() => {
-    const albums = new Set(tracks.map((track) => `${track.album}\u0000${track.artist}`));
     const lossless = tracks.filter((track) =>
       ["FLAC", "WAV", "AIFF", "WAVPACK"].includes(track.format),
     ).length;
     const totalMs = tracks.reduce((sum, track) => sum + track.durationMs, 0);
-    return { albums: albums.size, lossless, totalMs };
-  }, [tracks]);
+    return { albums: albums.length, lossless, totalMs };
+  }, [tracks, albums]);
 
-  const recent = useMemo(() => {
-    const seen = new Set<string>();
-    return [...tracks]
-      .sort((a, b) => b.addedAt - a.addedAt)
-      .filter((track) => {
-        const key = `${track.album}\u0000${track.artist}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .slice(0, 5);
-  }, [tracks]);
+  const recent = useMemo(() => albums
+    .map((album) => ({
+      album,
+      addedAt: album.tracks.reduce((latest, track) => Math.max(latest, track.addedAt), 0),
+    }))
+    .sort((a, b) => b.addedAt - a.addedAt)
+    .slice(0, 5), [albums]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -195,6 +187,10 @@ export function LibraryView() {
       ),
     [filtered, sortState.mode, sortState.reverse, shuffleSeed],
   );
+
+  const playFromList = useCallback((track: Track) => {
+    void playTrack(track, 0, sortedTracks);
+  }, [playTrack, sortedTracks]);
 
   const setSortMode = (mode: TrackSortMode) => {
     if (mode === "shuffle") {
@@ -420,17 +416,22 @@ export function LibraryView() {
                     Recently added
                   </h2>
                   <span className="text-[10px] uppercase tracking-[0.16em] text-white/25">
-                    {stats.albums} albums
+                    {formatCount(recent.length, "album")}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-                  {recent.map((track, index) => {
-                    const active = currentTrack?.id === track.id;
+                  {recent.map(({ album }, index) => {
+                    const track = album.coverTrack;
+                    const active = album.tracks.some((item) => item.id === currentTrack?.id);
                     return (
                       <motion.button
                         key={track.id}
                         type="button"
-                        onClick={() => void playTrack(track)}
+                        aria-label={`Play album ${album.album}`}
+                        onClick={() => {
+                          usePlayerStore.getState().setShuffle(false);
+                          void playTrack(album.tracks[0], 0, album.tracks);
+                        }}
                         onContextMenu={(event) => {
                           event.preventDefault();
                           openMenu(track, event.clientX, event.clientY);
@@ -462,10 +463,10 @@ export function LibraryView() {
                           )}
                         </div>
                         <p className="mt-2 truncate text-[12px] font-semibold text-white/85 group-hover:text-white">
-                          {track.album}
+                          {album.album}
                         </p>
                         <p className="mt-0.5 truncate text-[10.5px] text-white/30">
-                          {track.artist}
+                          {album.artist}
                         </p>
                       </motion.button>
                     );
@@ -583,7 +584,7 @@ export function LibraryView() {
             </section>
 
             <p className="mt-4 text-center text-[10px] text-white/15">
-              {formatTime(stats.totalMs)} of lossless audio · click any row to start karaoke
+              {formatTimeLong(stats.totalMs)} of audio · click any row to start karaoke
             </p>
           </>
         )}

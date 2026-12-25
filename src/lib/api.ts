@@ -644,6 +644,15 @@ class AudioEngine {
     this.endedListeners.forEach((listener) => listener());
   }
 
+  visualPosition(path: string): number | null {
+    const media = this.activeAudio();
+    if (this.snapshot.path !== path || !media || media.readyState < 1 || media.seeking) {
+      return null;
+    }
+    const ms = media.currentTime * 1000;
+    return Number.isFinite(ms) ? ms : null;
+  }
+
   private activeAudio(): HTMLAudioElement | null {
     if (this.activeIsStream) return this.streamAudio;
     return this.decks[this.activeDeck]?.audio ?? null;
@@ -1060,6 +1069,10 @@ export interface ProviderTestResult {
 export type TrackLinkService = "spotify" | "genius";
 
 export const backend = {
+  visualPosition(path: string): number | null {
+    return isElectron ? audio.visualPosition(path) : null;
+  },
+
   async getTracks(): Promise<Track[]> {
     if (!isElectron) return DEMO_TRACKS;
     return electronApi().invoke<Track[]>("get_tracks");
@@ -1095,6 +1108,11 @@ export const backend = {
     } finally {
       off();
     }
+  },
+
+  async cachedLyrics(trackId: number): Promise<LyricsPayload | null> {
+    if (!isElectron) return null;
+    return electronApi().invoke<LyricsPayload | null>("lyrics:cached", trackId);
   },
 
   async getLyrics(trackId: number, force = false): Promise<LyricsPayload> {
@@ -1961,6 +1979,18 @@ export const backend = {
     }
     return electronApi().invoke<CoverDownloadResult>(
       "covers:download",
+      request,
+    );
+  },
+
+  async embedBestCover(
+    request: CoverDownloadRequest,
+  ): Promise<import("@/types").CoverEmbedResult> {
+    if (!isElectron) {
+      throw new Error("Cover embedding is only available in the desktop app.");
+    }
+    return electronApi().invoke<import("@/types").CoverEmbedResult>(
+      "covers:embedBest",
       request,
     );
   },

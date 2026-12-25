@@ -43,7 +43,11 @@ async function blobToArtworkDataUrl(blob: Blob): Promise<string> {
       context.imageSmoothingEnabled = true;
       context.imageSmoothingQuality = "high";
       context.drawImage(bitmap, 0, 0, width, height);
-      return canvas.toDataURL("image/jpeg", 0.85);
+      // Encoding large covers synchronously stalls the incoming lyric animation.
+      const jpeg = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.85),
+      );
+      return jpeg ? await blobToDataUrl(jpeg) : canvas.toDataURL("image/jpeg", 0.85);
     } finally {
       bitmap.close();
     }

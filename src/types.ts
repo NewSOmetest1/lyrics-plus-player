@@ -7,6 +7,7 @@ export type {
   ArtistSource,
   CoverDownloadRequest,
   CoverDownloadResult,
+  CoverEmbedResult,
   CoverQuality,
   CoverTarget,
   DownloadCompleteEvent,

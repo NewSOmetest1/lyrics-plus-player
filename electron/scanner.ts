@@ -132,7 +132,7 @@ const COVER_MIME_BY_EXTENSION: Record<string, string> = {
   bmp: "image/bmp",
 };
 
-interface CoverVariants {
+export interface CoverVariants {
   /** Small variant for rows, grids and the player bar. */
   card: string;
   /** Large variant for the hero artwork, ambient background and MPRIS. */
@@ -206,7 +206,7 @@ function prepareCoverImage(picture: {
 }
 
 /** Content-addressed file name: identical artwork is stored exactly once. */
-function writeCoverBytes(
+export function writeCoverBytes(
   coversDir: string,
   data: Uint8Array,
   extension: string,
@@ -221,7 +221,7 @@ function writeCoverBytes(
   return coverUrl(fileName);
 }
 
-function writeCover(
+export function writeCover(
   coversDir: string,
   picture: { format: string; data: Uint8Array },
 ): CoverVariants | null {
@@ -459,7 +459,11 @@ export async function scanLibrary(
   let updated = 0;
   const errors: string[] = [];
   const scannedTracks: TrackRecord[] = [];
-  const knownArtists = libraryArtistNames(store.getTracks());
+  const previousTracks = store.getTracks();
+  const knownArtists = libraryArtistNames(previousTracks);
+  // The store and the directory walk both use absolute, normalized paths.
+  const previousByPath = new Map<string, TrackRecord>();
+  for (const track of previousTracks) previousByPath.set(track.path, track);
   // Reuse unchanged records only while the extraction logic that produced them
   // is current. After a scanner upgrade every file is re-read exactly once.
   const storedScannerVersion = store.getSetting(SCANNER_VERSION_KEY);
@@ -481,7 +485,7 @@ export async function scanLibrary(
       if (index === null) return;
       const filePath = unique[index];
       try {
-        const previous = store.findByPath(filePath);
+        const previous = previousByPath.get(filePath);
         const track = await readTrack(
           filePath,
           coversDir,

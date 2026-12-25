@@ -2314,19 +2314,25 @@ async function runProvider(
   }
 }
 
+export function cachedLyrics(store: LibraryStore, trackId: number): LyricsPayload | null {
+  const cached = store.getLyrics(trackId);
+  // Ignore legacy cache entries whose "synced" flag came from a single
+  // repeated timestamp; they would freeze the whole lyric at 00:00.
+  const best =
+    cached.find((item) => isUsableSynced(item.content)) ??
+    cached.find((item) => !item.synced);
+  if (best) return buildPayload(trackId, "cache", best.content);
+  return null;
+}
+
 export async function resolveLyrics(
   store: LibraryStore,
   track: TrackRecord,
   force: boolean,
 ): Promise<LyricsPayload> {
   if (!force) {
-    const cached = store.getLyrics(track.id);
-    // Ignore legacy cache entries whose "synced" flag came from a single
-    // repeated timestamp; they would freeze the whole lyric at 00:00.
-    const best =
-      cached.find((item) => isUsableSynced(item.content)) ??
-      cached.find((item) => !item.synced);
-    if (best) return buildPayload(track.id, "cache", best.content);
+    const cached = cachedLyrics(store, track.id);
+    if (cached) return cached;
   }
 
   const lrcPath = sidecarPath(track.path);

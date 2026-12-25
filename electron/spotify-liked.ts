@@ -666,13 +666,12 @@ export class SpotifyLikedStore {
   private match(
     items: CachedSpotifyLikedTrack[],
   ): SpotifyLikedTrack[] {
-    const library = this.library.getTracks();
     const revision = this.library.getRevision();
     if (
       revision !== this.matchRevision ||
       items !== this.matchItems
     ) {
-      const findLocal = createSpotifyTrackMatcher(library);
+      const findLocal = createSpotifyTrackMatcher(this.library.getTracks());
       const paths = new Map<string, string | null>();
       // One local file may satisfy several Spotify entries (for example the
       // same song liked from both a single and an album). Do not consume a

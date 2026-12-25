@@ -17,13 +17,15 @@ import {
   Upload,
   UserRound,
 } from "lucide-react";
-import type { Track } from "@/types";
+import type { Playlist, Track } from "@/types";
 import { isLikedPlaylist } from "@/types";
 import { isDesktop } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { usePlayerStore } from "@/store/playerStore";
 import { usePlaylistDialogStore } from "@/store/playlistDialogStore";
 import { usePlaylistStore } from "@/store/playlistStore";
+import { useSettingsStore } from "@/store/settingsStore";
+import { useSpotifyLikedStore } from "@/store/spotifyLikedStore";
 import { useLucidSettingsStore } from "@/store/lucidSettingsStore";
 import {
   countUnseenReleases,
@@ -100,9 +102,14 @@ export function Sidebar({
   const scanning = usePlayerStore((state) => state.scanning);
 
   const openPlaylist = usePlayerStore((state) => state.openPlaylist);
+  const playTrack = usePlayerStore((state) => state.playTrack);
+  const setShuffle = usePlayerStore((state) => state.setShuffle);
   const navigate = usePlayerStore((state) => state.navigate);
   const scan = usePlayerStore((state) => state.scan);
   const addMusicFolder = usePlayerStore((state) => state.addMusicFolder);
+
+  const likedSongsSource = useSettingsStore((state) => state.likedSongsSource);
+  const spotifyLiked = useSpotifyLikedStore((state) => state.snapshot);
 
   const playlists = usePlaylistStore((state) => state.playlists);
   const importM3U = usePlaylistStore((state) => state.importM3U);
@@ -139,6 +146,27 @@ export function Sidebar({
       .map((trackPath) => trackByPath.get(trackPath))
       .filter((track): track is Track => Boolean(track))
       .slice(0, 4);
+
+  const playlistQueue = (playlist: Playlist): Track[] => {
+    if (isLikedPlaylist(playlist) && likedSongsSource === "spotify") {
+      return (spotifyLiked?.items ?? [])
+        .map((item) =>
+          item.localPath ? trackByPath.get(item.localPath) : undefined,
+        )
+        .filter((track): track is Track => Boolean(track));
+    }
+    return playlist.trackPaths
+      .map((trackPath) => trackByPath.get(trackPath))
+      .filter((track): track is Track => Boolean(track));
+  };
+
+  const playPlaylist = (playlist: Playlist) => {
+    openPlaylist(playlist.id);
+    const queue = playlistQueue(playlist);
+    if (queue.length === 0) return;
+    setShuffle(false);
+    void playTrack(queue[0], 0, queue);
+  };
 
   useEffect(() => {
     if (!addMenuOpen) return;
@@ -225,7 +253,7 @@ export function Sidebar({
       window.dispatchEvent(new CustomEvent("lyricsplus:focus-search"));
       return;
     }
-    navigate({ type: "karaoke" });
+    usePlayerStore.getState().toggleFocus();
   };
 
   const isActive = (id: (typeof navItems)[number]["id"]) => {
@@ -242,9 +270,9 @@ export function Sidebar({
     if (id === "stats") return view === "stats";
     if (id === "releases") return view === "releases";
     if (id === "discover") return view === "discover";
-    if (id === "now-playing") return view === "player" && !focusMode;
+    if (id === "now-playing") return (view === "player" || view === "karaoke") && !focusMode;
     if (id === "search") return view === "search";
-    if (id === "karaoke") return view === "karaoke" || focusMode;
+    if (id === "karaoke") return focusMode;
     return false;
   };
 
@@ -287,7 +315,7 @@ export function Sidebar({
             <button
               key={item.id}
               type="button"
-              title={compact ? item.label : undefined}
+              title={item.id === "karaoke" ? "Immersive karaoke (F)" : compact ? item.label : undefined}
               aria-label={item.label}
               onClick={() => handleNav(item.id)}
               className={cn(
@@ -465,6 +493,7 @@ export function Sidebar({
                     title={compact ? playlist.name : undefined}
                     aria-label={`${playlist.name} playlist`}
                     onClick={() => openPlaylist(playlist.id)}
+                    onDoubleClick={() => playPlaylist(playlist)}
                     className={cn(
                       "group flex w-full items-center rounded-xl text-left transition-[background-color,padding,gap] duration-[250ms] ease-out-expo",
                       compact

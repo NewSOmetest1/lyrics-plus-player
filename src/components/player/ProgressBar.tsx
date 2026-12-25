@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { onPlaybackFrame } from "@/hooks/useSmoothPosition";
+import { usePlayerStore } from "@/store/playerStore";
 import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/format";
 
@@ -20,6 +22,30 @@ export function ProgressBar({
   const [dragging, setDragging] = useState(false);
   const duration = Math.max(durationMs, 1);
   const percent = Math.min(100, Math.max(0, (positionMs / duration) * 100));
+
+  const fillRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLDivElement>(null);
+  const playing = usePlayerStore((state) => state.isPlaying);
+  const staticPercent = playing && !dragging ? null : percent;
+
+  useLayoutEffect(() => {
+    const fill = fillRef.current;
+    const thumb = thumbRef.current;
+    if (!fill || !thumb) return;
+    if (staticPercent !== null) {
+      fill.style.transform = "";
+      thumb.style.transform = "";
+      return;
+    }
+
+    const draw = (position: number) => {
+      const value = Math.min(100, Math.max(0, position / duration * 100));
+      fill.style.transform = `translateX(${value - 100}%)`;
+      thumb.style.transform = `translateX(${value}%)`;
+    };
+    draw(usePlayerStore.getState().positionMs);
+    return onPlaybackFrame((_, position) => draw(position));
+  }, [duration, staticPercent]);
 
   const compute = (clientX: number) => {
     const element = barRef.current;
@@ -77,15 +103,19 @@ export function ProgressBar({
         <div className="lucid-progress-track absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 overflow-hidden rounded-[2px]">
           <div
             className="lucid-progress-fill h-full rounded-[2px]"
-            style={{ width: `${percent}%` }}
+            ref={fillRef}
+            style={{ width: staticPercent === null ? undefined : `${staticPercent}%` }}
           />
         </div>
 
         <div
-          className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
-          style={{ left: `${percent}%` }}
+          ref={thumbRef}
+          className="pointer-events-none absolute inset-x-0 top-1/2"
+          style={{ left: staticPercent === null ? undefined : `${staticPercent}%` }}
         >
-          <div className="lucid-progress-thumb" />
+          <div className="absolute -translate-x-1/2 -translate-y-1/2">
+            <div className="lucid-progress-thumb" />
+          </div>
         </div>
 
         {hover && (

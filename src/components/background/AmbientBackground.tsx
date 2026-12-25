@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { coverPaletteUrl, coverUrl } from "@/lib/api";
 import { hexToRgb, hslToHex, rgbToHsl, withAlpha } from "@/lib/colors";
@@ -86,6 +86,35 @@ function AmbientGlow({ background }: { background: string }) {
   );
 }
 
+// Keep static glass in the background compositor group while lyrics and progress repaint.
+function PanelBlur({ selector }: { selector: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const layer = ref.current;
+    const panel = document.querySelector<HTMLElement>(selector);
+    if (!layer || !panel) return;
+    const sync = () => {
+      const { left, top, width, height } = panel.getBoundingClientRect();
+      Object.assign(layer.style, {
+        left: left + "px", top: top + "px",
+        width: width + "px", height: height + "px",
+      });
+    };
+    sync();
+    panel.dataset.ambientBlur = "true";
+    const observer = new ResizeObserver(sync);
+    observer.observe(panel, { box: "border-box" });
+    observer.observe(panel.parentElement!);
+    window.addEventListener("resize", sync);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", sync);
+      delete panel.dataset.ambientBlur;
+    };
+  }, [selector]);
+  return <div ref={ref} className="ambient-panel-blur absolute" />;
+}
+
 export function AmbientBackground() {
   useRenderProbe("Ambient");
   const track = usePlayerStore((state) => state.currentTrack);
@@ -157,52 +186,56 @@ export function AmbientBackground() {
   const showBlobs = backgroundStyle === "ambient" && colorful;
 
   return (
-    <div
-      className="ambient-layer pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#0a0a0c]"
-      data-style={backgroundStyle}
-      style={monochrome ? { background: MONOCHROME_BACKGROUND } : undefined}
-    >
-      <AnimatePresence initial={false} mode="sync">
-        {showCover && (
-          <motion.div
-            key={track?.id ?? "cover"}
+    <div aria-hidden className="pointer-events-none fixed inset-0 isolate z-0 will-change-transform [contain:paint]">
+      <div
+        className="ambient-layer pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#0a0a0c]"
+        data-style={backgroundStyle}
+        style={monochrome ? { background: MONOCHROME_BACKGROUND } : undefined}
+      >
+        <AnimatePresence initial={false} mode="sync">
+          {showCover && (
+            <motion.div
+              key={track?.id ?? "cover"}
+              aria-hidden
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: backgroundStyle === "static" ? 0.45 : 0.8, ease: "easeInOut" }}
+              className={`ambient-cover absolute -inset-16 bg-cover bg-center${
+                monochrome ? " ambient-cover-mono" : ""
+              }`}
+              style={{ backgroundImage: `url("${image}")` }}
+            />
+          )}
+        </AnimatePresence>
+
+        {showBlobs && <AmbientGlow background={blobsBackground} />}
+
+        {backgroundStyle === "solid" && (
+          <div
             aria-hidden
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: backgroundStyle === "static" ? 0.45 : 0.8, ease: "easeInOut" }}
-            className={`ambient-cover absolute -inset-16 bg-cover bg-center${
-              monochrome ? " ambient-cover-mono" : ""
-            }`}
-            style={{ backgroundImage: `url("${image}")` }}
+            className="absolute inset-0"
+            style={{
+              background: monochrome
+                ? `radial-gradient(70% 65% at 50% 0%, rgba(255, 255, 255, 0.06) 0%, transparent 62%), ${MONOCHROME_BACKGROUND}`
+                : "radial-gradient(70% 65% at 50% 0%, var(--accent-soft) 0%, transparent 62%), linear-gradient(180deg, #101014 0%, #0a0a0c 100%)",
+            }}
           />
         )}
-      </AnimatePresence>
 
-      {showBlobs && <AmbientGlow background={blobsBackground} />}
-
-      {backgroundStyle === "solid" && (
         <div
           aria-hidden
-          className="absolute inset-0"
-          style={{
-            background: monochrome
-              ? `radial-gradient(70% 65% at 50% 0%, rgba(255, 255, 255, 0.06) 0%, transparent 62%), ${MONOCHROME_BACKGROUND}`
-              : "radial-gradient(70% 65% at 50% 0%, var(--accent-soft) 0%, transparent 62%), linear-gradient(180deg, #101014 0%, #0a0a0c 100%)",
-          }}
+          className="ambient-dim absolute inset-0 bg-[#0a0a0c]/10"
         />
-      )}
-
-      <div
-        aria-hidden
-        className="ambient-dim absolute inset-0 bg-[#0a0a0c]/10"
-      />
-      <div className="ambient-vignette absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,rgba(5,5,8,0.12)_55%,rgba(5,5,8,0.68)_100%)]" />
-      <div className="ambient-fade absolute inset-0 bg-[linear-gradient(180deg,rgba(10,10,12,0.35)_0%,transparent_26%,transparent_74%,rgba(10,10,12,0.5)_100%)]" />
-      <div className="ambient-light-veil absolute inset-0" />
-      {noise && (
-        <div className="absolute inset-0 opacity-[0.045] mix-blend-overlay grain" />
-      )}
+        <div className="ambient-vignette absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,rgba(5,5,8,0.12)_55%,rgba(5,5,8,0.68)_100%)]" />
+        <div className="ambient-fade absolute inset-0 bg-[linear-gradient(180deg,rgba(10,10,12,0.35)_0%,transparent_26%,transparent_74%,rgba(10,10,12,0.5)_100%)]" />
+        <div className="ambient-light-veil absolute inset-0" />
+        {noise && (
+          <div className="absolute inset-0 opacity-[0.045] mix-blend-overlay grain" />
+        )}
+      </div>
+      <PanelBlur selector="main.lucid-glass-panel" />
+      <PanelBlur selector=".lucid-player-bar" />
     </div>
   );
 }

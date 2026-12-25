@@ -64,6 +64,8 @@ export function CoverArt({
                   spotifyImageUrl: remoteCover ?? null,
                   referenceCoverUrl:
                     track.coverFullPath ?? track.coverPath ?? null,
+                  trackId: typeof track.id === "number" ? track.id : null,
+                  trackPath: !track.isStream ? track.path : null,
                 },
                 event.clientX,
                 event.clientY,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Minus, Square, X } from "lucide-react";
 import { isDesktop } from "@/lib/api";
 import { useNavigation } from "@/hooks/useNavigation";
@@ -98,9 +98,32 @@ function HistoryControls() {
   );
 }
 
+/** Live system clock for the title bar; changes only once per minute. */
+function useSystemClock(): string {
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }),
+    [],
+  );
+  const [clock, setClock] = useState(() => formatter.format(new Date()));
+
+  useEffect(() => {
+    const tick = () => setClock(formatter.format(new Date()));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [formatter]);
+
+  return clock;
+}
+
 export function TitleBar() {
-  const currentTrack = usePlayerStore((state) => state.currentTrack);
   const isPlaying = usePlayerStore((state) => state.isPlaying);
+  const clock = useSystemClock();
 
   return (
     <>
@@ -133,23 +156,17 @@ export function TitleBar() {
         )}
       </div>
 
-      {currentTrack && (
-        <div className="titlebar-track-info">
-          <span
-            className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full transition-colors",
-              isPlaying
-                ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,.8)]"
-                : "bg-[var(--lyric-dot-base)]",
-            )}
-          />
-          <span className="titlebar-track-text">
-            <span className="titlebar-track-title">{currentTrack.title}</span>
-            <span className="titlebar-track-sep"> — </span>
-            {currentTrack.artist}
-          </span>
-        </div>
-      )}
+      <div className="titlebar-track-info">
+        <span
+          className={cn(
+            "h-1.5 w-1.5 shrink-0 rounded-full transition-colors",
+            isPlaying
+              ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,.8)]"
+              : "bg-[var(--lyric-dot-base)]",
+          )}
+        />
+        <span className="titlebar-track-text tabular-nums">{clock}</span>
+      </div>
 
       <div className="relative z-10 flex items-center gap-2">
         <WindowControls />

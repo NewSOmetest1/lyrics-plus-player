@@ -18,6 +18,7 @@ import {
 } from "electron";
 
 import {
+  cachedLyrics,
   resolveLyrics,
   resolveStreamLyrics,
   testProvider,
@@ -30,7 +31,7 @@ import {
   trackFromLinkRequest,
 } from "./track-links";
 import * as spotifyAuth from "./spotify-auth.cjs";
-import { downloadCover, openCoversFolder } from "./cover-download";
+import { downloadCover, embedBestCover, openCoversFolder } from "./cover-download";
 import { pruneCoversCache } from "./covers-lru";
 import { registerMediaProtocol, registerMediaScheme } from "./media";
 import {
@@ -527,6 +528,10 @@ function registerIpc(): void {
       const removedTracks = store.clearTrackIndex();
       return { folders: musicFolderSnapshot(), removedTracks };
     },
+  );
+
+  ipcMain.handle("lyrics:cached", (_event, trackId: number) =>
+    store.getTrack(trackId) ? cachedLyrics(store, trackId) : null,
   );
 
   ipcMain.handle(
@@ -1030,6 +1035,10 @@ function registerIpc(): void {
 
   ipcMain.handle("covers:download", (event, payload: unknown) =>
     downloadCover(payload, BrowserWindow.fromWebContents(event.sender)),
+  );
+
+  ipcMain.handle("covers:embedBest", (_event, payload: unknown) =>
+    embedBestCover(payload, store, coversDir),
   );
 
   ipcMain.handle("covers:openFolder", () => openCoversFolder());

@@ -17,7 +17,7 @@ import { useDownloadStore } from "@/store/downloadStore";
 import { useTrackMenuStore } from "@/store/contextMenuStore";
 import { useLucidSettingsStore } from "@/store/lucidSettingsStore";
 import { cn } from "@/lib/cn";
-import { formatQuality, formatTime } from "@/lib/format";
+import { formatQuality } from "@/lib/format";
 import { CoverArt } from "@/components/ui/CoverArt";
 import { useRenderProbe } from "@/lib/renderProbe";
 import { openLocalTrackAlbum } from "@/lib/navigationTargets";
@@ -107,7 +107,9 @@ export function PlayerBar({
 }) {
   useRenderProbe("PlayerBar");
   const track = usePlayerStore((state) => state.currentTrack);
-  const tracks = usePlayerStore((state) => state.tracks);
+  const canPlay = usePlayerStore((state) =>
+    Boolean(state.currentTrack || state.playbackQueue.length || state.tracks.length),
+  );
   const isPlaying = usePlayerStore((state) => state.isPlaying);
   const durationMs = usePlayerStore((state) => state.durationMs);
   const repeat = usePlayerStore((state) => state.repeat);
@@ -300,7 +302,7 @@ export function PlayerBar({
               type="button"
               whileTap={{ scale: 0.92 }}
               onClick={() => void togglePlay()}
-              disabled={tracks.length === 0}
+              disabled={!canPlay}
               aria-label={isPlaying ? "Pause" : "Play"}
               title={isPlaying ? "Pause (Space)" : "Play (Space)"}
               className={cn(
@@ -379,9 +381,6 @@ export function PlayerBar({
 
         {/* Output + view controls */}
         <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-1">
-          <span className="lucid-player-time mr-1 hidden font-mono text-[10px] tabular-nums text-white/25 xl:inline">
-            {formatTime(durationMs)}
-          </span>
           <IconButton
             label={rightPanelOpen ? "Hide Now Playing panel" : "Show Now Playing panel"}
             size="sm"

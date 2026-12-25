@@ -144,12 +144,14 @@ function accentFromSwatch(swatch: ScoredSwatch, vibrant: boolean): string {
  * Only a palette with no chromatic swatch at all is treated as black & white.
  */
 export function extractPalette(
-  image: HTMLImageElement | HTMLCanvasElement | ImageBitmap,
+  image: HTMLImageElement | HTMLCanvasElement | ImageBitmap | OffscreenCanvas,
 ): Palette {
   let palette: ReturnType<typeof getPaletteSync>;
   try {
     palette = getPaletteSync(image, { colorCount: 8, quality: 10 });
-  } catch {
+  } catch (error) {
+    // Retry failed worker reads with the original image on the main thread.
+    if (typeof OffscreenCanvas !== "undefined" && image instanceof OffscreenCanvas) throw error;
     // Tainted canvas (remote art without CORS) cannot be sampled.
     return paletteFromHash("canvas");
   }

@@ -578,7 +578,7 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
       const store = usePlayerStore.getState();
 
       if (event.altKey && !event.ctrlKey && !event.metaKey) {

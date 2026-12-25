@@ -458,6 +458,10 @@ export interface CoverTarget {
    * reference so a loose search match cannot replace the album's art.
    */
   referenceCoverUrl?: string | null;
+  /** Local library track to embed the resolved artwork into. */
+  trackId?: number | null;
+  /** Absolute file path of the local track (fallback identity). */
+  trackPath?: string | null;
 }
 
 export interface CoverDownloadRequest {
@@ -472,6 +476,16 @@ export interface CoverDownloadResult {
   path: string | null;
   displayPath: string | null;
   folder: string;
+  width: number;
+  height: number;
+  source: string;
+  bytes: number;
+}
+
+export interface CoverEmbedResult {
+  trackId: number;
+  coverPath: string | null;
+  coverFullPath: string | null;
   width: number;
   height: number;
   source: string;

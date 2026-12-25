@@ -744,6 +744,9 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.985 }}
             transition={{ duration: 0.24, ease: EASE }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Options & Providers"
             className="glass settings-modal relative z-10 flex max-h-[min(90vh,820px)] w-full max-w-[560px] flex-col overflow-hidden border border-white/10 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.06] px-5 py-4">

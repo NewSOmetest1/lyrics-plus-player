@@ -254,6 +254,23 @@
       border-radius 0.2s ease;
   }
 
+  .ambient-panel-blur {
+    border-radius: var(--lucid-border-radius, 14px);
+    backdrop-filter: blur(var(--lucid-glass-blur, 24px)) saturate(160%);
+    transition: border-radius 0.2s ease;
+  }
+
+  main[data-ambient-blur],
+  html:not([data-lucid-player-floating="true"]) .lucid-player-bar[data-ambient-blur] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    isolation: isolate;
+  }
+
+  html[data-lucid-player-floating="true"] .ambient-panel-blur:last-child {
+    display: none;
+  }
+
   .lucid-glass-panel:hover,
   .glass:hover {
     border-color: color-mix(
@@ -564,6 +581,20 @@
        reference's syllable container. */
     transform: translateY(calc(var(--word-y, 0) * 1em))
       scale(var(--word-s, 1));
+  }
+
+  @keyframes lyric-plain-enter {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes lyric-row-enter {
+    from { opacity: 0; transform: translateY(18px); filter: blur(6px); }
+    to { opacity: 1; transform: translateY(0); filter: blur(0); }
+  }
+
+  .lyrics-scroll [data-distant] > button:not([aria-current="true"]) {
+    opacity: 0;
   }
 
   .lyrics-motion-unit {
@@ -1274,6 +1305,7 @@ html[data-lucid-layout="compact"] .lucid-app-content {
 }
 
 html[data-lucid-layout="compact"] .glass,
+html[data-lucid-layout="compact"] .ambient-panel-blur,
 html[data-lucid-layout="compact"] .lucid-glass-panel {
   border-radius: calc(var(--lucid-border-radius) * 0.68) !important;
 }
@@ -1804,4 +1836,40 @@ html[data-lucid-light="true"] .format-tag {
 :root :focus-visible {
   outline: none !important;
   --tw-ring-shadow: 0 0 #0000 !important;
+}
+
+.lyrics-surface {
+  container: lyrics / inline-size;
+}
+
+.lyrics-toolbar {
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
+}
+
+@container lyrics (max-width: 690px) {
+  .lyrics-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 10px;
+    padding: 10px 8px 6px;
+  }
+  .lyrics-toolbar > [aria-hidden="true"] {
+    display: none;
+  }
+  .lyrics-actions {
+    justify-self: center;
+    justify-content: center;
+  }
+}
+
+@container lyrics (max-width: 470px) {
+  .lyrics-shortcuts {
+    display: none;
+  }
+}
+
+@container lyrics (max-width: 340px) {
+  .lyrics-toolbar > div:first-of-type button {
+    padding-inline: 5px;
+    letter-spacing: .08em;
+  }
 }

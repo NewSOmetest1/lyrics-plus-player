@@ -6,14 +6,15 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { motion, useReducedMotion } from "framer-motion";
+import { useReducedMotion } from "framer-motion";
 import type { LyricLine, LyricWord, LyricsMode } from "@/types";
 import type { LyricsAlign } from "@/store/settingsStore";
 import { lineEndTime } from "@/lib/intermissions";
 import { lineProgress } from "@/lib/lrc";
+import { onPlaybackFrame } from "@/hooks/useSmoothPosition";
 import { cn } from "@/lib/cn";
 
-const EASE = [0.2, 0, 0, 1] as const;
+const EASE = "cubic-bezier(0.2, 0, 0, 1)";
 
 /** Word motion starts a hair before the timestamp, like the line cursor. */
 const MOTION_LEAD_MS = 24;
@@ -467,6 +468,7 @@ interface LyricMotionOptions {
   enabled: boolean;
   isPlaying: boolean;
   positionMs: number;
+  delayMs: number;
   words: MotionWord[];
   targetRef: { readonly current: HTMLSpanElement | null };
 }
@@ -482,18 +484,21 @@ function useLyricMotion({
   enabled,
   isPlaying,
   positionMs,
+  delayMs,
   words,
   targetRef,
 }: LyricMotionOptions): void {
-  const positionRef = useRef(positionMs);
   const playingRef = useRef(isPlaying);
-  const anchorRef = useRef({ value: positionMs, at: 0 });
+  const positionRef = useRef(positionMs);
+  const delayRef = useRef(delayMs);
+  const wake = useRef<(() => void) | null>(null);
 
   useLayoutEffect(() => {
-    positionRef.current = positionMs;
     playingRef.current = isPlaying;
-    anchorRef.current = { value: positionMs, at: performance.now() };
-  }, [positionMs, isPlaying]);
+    positionRef.current = positionMs;
+    delayRef.current = delayMs;
+    wake.current?.();
+  }, [positionMs, delayMs, isPlaying]);
 
   useLayoutEffect(() => {
     if (!active || !enabled) return;
@@ -515,10 +520,12 @@ function useLyricMotion({
 
     const springs = new Map<number, UnitSprings>();
     const wordSprings = new Map<number, UnitSprings>();
-    const written = new Map<number, string>();
+    const written = new Map<number, { scale: string; lift: string; glow: string; fill: string }>();
     const wordWritten = new Map<number, string>();
 
+    let settled = false;
     const apply = (position: number, deltaTime: number) => {
+      settled = true;
       const time = position + MOTION_LEAD_MS;
 
       for (const [wordIndex, word] of words.entries()) {
@@ -561,6 +568,7 @@ function useLyricMotion({
               LIFT_SPRING,
             );
 
+            if (springsForWord.scale.velocity || springsForWord.lift.velocity) settled = false;
             const wordScale = springsForWord.scale.position.toFixed(4);
             const wordLift = springsForWord.lift.position.toFixed(4);
             const wordSnapshot = `${wordScale}|${wordLift}`;
@@ -598,48 +606,50 @@ function useLyricMotion({
           stepSpring(unitSprings.lift, targets.lift, deltaTime, LIFT_SPRING);
           stepSpring(unitSprings.glow, targets.glow, deltaTime, GLOW_SPRING);
 
+          if (unitSprings.scale.velocity || unitSprings.lift.velocity || unitSprings.glow.velocity) {
+            settled = false;
+          }
           const scale = unitSprings.scale.position.toFixed(4);
           const lift = unitSprings.lift.position.toFixed(4);
           // Springs overshoot; alpha and blur percentages cannot.
           const glow = clamp01(unitSprings.glow.position).toFixed(3);
           const fill = targets.fill.toFixed(1);
-          const snapshot = `${scale}|${lift}|${glow}|${fill}`;
-          if (written.get(unit.refIndex) === snapshot) continue;
-
-          element.style.setProperty("--lyric-s", scale);
-          element.style.setProperty("--lyric-y", lift);
-          element.style.setProperty("--lyric-g", glow);
-          element.style.setProperty("--lyric-p", fill);
-          written.set(unit.refIndex, snapshot);
+          const prev = written.get(unit.refIndex);
+          if (prev?.scale !== scale) element.style.setProperty("--lyric-s", scale);
+          if (prev?.lift !== lift) element.style.setProperty("--lyric-y", lift);
+          if (prev?.glow !== glow) element.style.setProperty("--lyric-g", glow);
+          if (prev?.fill !== fill) element.style.setProperty("--lyric-p", fill);
+          if (prev) {
+            prev.scale = scale;
+            prev.lift = lift;
+            prev.glow = glow;
+            prev.fill = fill;
+          } else {
+            written.set(unit.refIndex, { scale, lift, glow, fill });
+          }
         }
       }
     };
 
-    let frame = 0;
     let previousFrame = performance.now();
-    const tick = (now: number) => {
-      // A hidden window can produce a multi-second delta; clamp it so the
-      // springs do not explode when playback comes back.
-      const deltaTime = Math.min(0.05, Math.max(0, (now - previousFrame) / 1000));
+    let stop: (() => void) | null = null;
+    const tick = (now: number, position: number) => {
+      const delta = Math.min(0.05, Math.max(0, (now - previousFrame) / 1000));
       previousFrame = now;
-
-      const anchor = anchorRef.current;
-      const elapsed =
-        anchor.at === 0
-          ? 0
-          : Math.min(180, Math.max(0, now - anchor.at));
-      apply(
-        playingRef.current ? anchor.value + elapsed : positionRef.current,
-        deltaTime,
-      );
-      frame = requestAnimationFrame(tick);
+      apply(position - delayRef.current, delta);
+      if (!playingRef.current && delta > 0 && settled) {
+        stop?.();
+        stop = null;
+      }
     };
 
     apply(positionRef.current, 0);
-    frame = requestAnimationFrame(tick);
+    wake.current = () => { stop ??= onPlaybackFrame(tick); };
+    wake.current();
 
     return () => {
-      cancelAnimationFrame(frame);
+      wake.current = null;
+      stop?.();
       for (const element of elements.values()) {
         element.style.removeProperty("--lyric-s");
         element.style.removeProperty("--lyric-y");
@@ -659,6 +669,7 @@ interface LineSweepOptions {
   enabled: boolean;
   isPlaying: boolean;
   positionMs: number;
+  delayMs: number;
   line: LyricLine;
   targetRef: { readonly current: HTMLSpanElement | null };
 }
@@ -673,18 +684,17 @@ function useLineSweep({
   enabled,
   isPlaying,
   positionMs,
+  delayMs,
   line,
   targetRef,
 }: LineSweepOptions): void {
   const positionRef = useRef(positionMs);
-  const playingRef = useRef(isPlaying);
-  const anchorRef = useRef({ value: positionMs, at: 0 });
-
+  const delayRef = useRef(delayMs);
   useLayoutEffect(() => {
     positionRef.current = positionMs;
-    playingRef.current = isPlaying;
-    anchorRef.current = { value: positionMs, at: performance.now() };
-  }, [positionMs, isPlaying]);
+    delayRef.current = delayMs;
+  }, [positionMs, delayMs]);
+  const pausedPosition = isPlaying ? null : positionMs;
 
   useLayoutEffect(() => {
     if (!active || !enabled) return;
@@ -699,28 +709,17 @@ function useLineSweep({
       target.style.setProperty("--line-g", glow.toFixed(3));
     };
 
-    let frame = 0;
-    const tick = (now: number) => {
-      const anchor = anchorRef.current;
-      const elapsed =
-        anchor.at === 0
-          ? 0
-          : Math.min(180, Math.max(0, now - anchor.at));
-      apply(
-        playingRef.current ? anchor.value + elapsed : positionRef.current,
-      );
-      frame = requestAnimationFrame(tick);
-    };
-
     apply(positionRef.current);
-    frame = requestAnimationFrame(tick);
+    const stop = isPlaying
+      ? onPlaybackFrame((_, position) => apply(position - delayRef.current))
+      : null;
 
     return () => {
-      cancelAnimationFrame(frame);
+      stop?.();
       target.style.removeProperty("--line-p");
       target.style.removeProperty("--line-g");
     };
-  }, [active, enabled, line, targetRef]);
+  }, [active, enabled, line, targetRef, isPlaying, pausedPosition]);
 }
 
 interface LyricsLineProps {
@@ -732,6 +731,7 @@ interface LyricsLineProps {
   isPlaying: boolean;
   distance?: number;
   positionMs: number;
+  delayMs: number;
   mode: LyricsMode;
   onSeek: (time: number) => void;
   innerRef?: (element: HTMLDivElement | null) => void;
@@ -750,6 +750,7 @@ export const LyricsLine = memo(
     isPlaying,
     distance = 0,
     positionMs,
+    delayMs,
     mode,
     onSeek,
     innerRef,
@@ -783,6 +784,7 @@ export const LyricsLine = memo(
       enabled: motionEnabled,
       isPlaying,
       positionMs,
+      delayMs,
       words: motionWords,
       targetRef: textRef,
     });
@@ -799,24 +801,23 @@ export const LyricsLine = memo(
       enabled: sweepEnabled,
       isPlaying,
       positionMs,
+      delayMs,
       line,
       targetRef: textRef,
     });
 
     return (
-      <motion.div
+      <div
         ref={innerRef}
         data-index={index}
-        initial={animated ? { opacity: 0, y: 18, filter: "blur(6px)" } : false}
-        animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-        transition={{
-          duration: animated ? 0.42 : 0,
-          delay: animated ? Math.min(index * 0.028, 0.48) : 0,
-          ease: EASE,
+        style={{
+          contain: "layout",
+          animation: animated
+            ? `lyric-row-enter 420ms ${EASE} ${Math.min(index * 28, 480)}ms backwards`
+            : undefined,
         }}
-        style={{ contain: "layout" }}
       >
-        <motion.button
+        <button
           type="button"
           onClick={() => onSeek(line.time)}
           aria-current={active ? "true" : undefined}
@@ -824,24 +825,24 @@ export const LyricsLine = memo(
             "group relative block w-full outline-none",
             centered ? "text-center" : right ? "text-right" : "text-left",
           )}
-          animate={{
-            filter: animated && blur ? `blur(${blur}px)` : "blur(0px)",
+          style={{
+            filter: `blur(${animated ? blur : 0}px)`,
+            transition: animated ? `filter 100ms ${EASE}` : undefined,
           }}
-          transition={{ duration: animated ? 0.1 : 0, ease: EASE }}
         >
           {!centered && (
-            <motion.span
+            <span
               aria-hidden
               className={cn(
                 "absolute top-1/2 h-[1.15em] w-[2px] -translate-y-1/2 rounded-full bg-accent",
                 right ? "-right-[18px]" : "-left-[18px]",
               )}
-              animate={{
+              style={{
                 opacity: active ? 1 : 0,
-                scaleY: active ? 1 : 0.25,
+                scale: active ? "1 1" : "1 0.25",
+                transition: animated ? `opacity 280ms ${EASE}, scale 280ms ${EASE}` : undefined,
+                boxShadow: "0 0 12px var(--accent-glow)",
               }}
-              transition={{ duration: animated ? 0.28 : 0, ease: EASE }}
-              style={{ boxShadow: "0 0 12px var(--accent-glow)" }}
             />
           )}
 
@@ -917,8 +918,8 @@ export const LyricsLine = memo(
               highlightText(line.romanizedText ?? line.text, searchQuery)
             )}
           </span>
-        </motion.button>
-      </motion.div>
+        </button>
+      </div>
     );
   },
   (previous, next) => {
@@ -938,6 +939,7 @@ export const LyricsLine = memo(
     ) {
       return false;
     }
+    if (next.active && previous.delayMs !== next.delayMs) return false;
     if (next.active && previous.positionMs !== next.positionMs) return false;
     return true;
   },

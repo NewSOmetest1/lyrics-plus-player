@@ -6,6 +6,7 @@ import {
   Disc3,
   Download,
   FolderOpen,
+  ImagePlus,
   Loader2,
   Music2,
   Save,
@@ -17,6 +18,7 @@ import { cn } from "@/lib/cn";
 import { backend } from "@/lib/api";
 import { useCoverMenuStore } from "@/store/coverMenuStore";
 import { useToastStore } from "@/store/toastStore";
+import { usePlayerStore } from "@/store/playerStore";
 
 const MENU_WIDTH = 252;
 const SUBMENU_WIDTH = 232;
@@ -184,6 +186,49 @@ export function CoverContextMenu() {
     }
   };
 
+  const embedBest = async (): Promise<void> => {
+    if (!target || busy) return;
+    if (!target.trackId && !target.trackPath) {
+      useToastStore.getState().push({
+        kind: "error",
+        title: "Это не локальный трек",
+        description: "Встроить обложку можно только в файл из библиотеки.",
+      });
+      close();
+      return;
+    }
+    setBusy(true);
+    close();
+
+    const toasts = useToastStore.getState();
+    const pending = toasts.push({
+      kind: "info",
+      title: "Ищу и встраиваю обложку…",
+      description: `${target.artist} — ${target.album}`,
+    });
+
+    try {
+      const result = await backend.embedBestCover({ target, quality: "max" });
+      if (pending !== null) toasts.dismiss(pending);
+      toasts.push({
+        kind: "success",
+        title: "Обложка встроена в файл",
+        description: `${result.width}×${result.height} · ${result.source}`,
+      });
+      // Refresh library so the new cover shows up immediately.
+      void usePlayerStore.getState().refreshLibrary();
+    } catch (error) {
+      if (pending !== null) toasts.dismiss(pending);
+      toasts.push({
+        kind: "error",
+        title: "Не удалось встроить обложку",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openFolder = async (): Promise<void> => {
     close();
     try {
@@ -234,6 +279,14 @@ export function CoverContextMenu() {
         </div>
 
         <div className="my-1 h-px bg-white/[0.07]" />
+
+        <MenuItem
+          icon={<ImagePlus className="h-3.5 w-3.5" />}
+          label="Найти и встроить обложку"
+          hint={(target.trackId || target.trackPath) ? "авто-поиск и запись в файл" : "только для локальных треков"}
+          disabled={busy || (!target.trackId && !target.trackPath)}
+          onClick={() => void embedBest()}
+        />
 
         <div
           className="relative"
