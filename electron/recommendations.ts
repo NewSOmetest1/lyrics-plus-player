@@ -30,6 +30,9 @@ import type {
   DiscoverTrack,
   SpotifyArtistSummary,
   SpotifyCatalogTrack,
+  TrackRadioRequest,
+  TrackRadioResult,
+  TrackRadioTrack,
   TrackRecord,
 } from "./types";
 
@@ -565,6 +568,10 @@ export class RecommendationsService {
     string,
     SpotifyCatalogTrack | null
   >();
+  private readonly radioCache = new Map<
+    string,
+    { expiresAt: number; result: TrackRadioResult }
+  >();
 
   constructor(private readonly deps: RecommendationsDeps) {
     this.cacheFile = path.join(deps.userDataDir, "discover-cache.json");
@@ -636,6 +643,315 @@ export class RecommendationsService {
       format: summary?.format,
       tracks,
     };
+  }
+
+  async getTrackRadio(raw: unknown): Promise<TrackRadioResult> {
+    const request = this.normalizeTrackRadioRequest(raw);
+    const limit = request.limit ?? 25;
+    const exclude = new Set(asStringArray(request.excludeKeys));
+    const localTracks = this.deps.store.getTracks();
+    const liked = this.loadSpotifyLiked();
+    const localByPath = new Map(
+      localTracks.map((track) => [path.resolve(track.path), track]),
+    );
+    const localBySpotifyId = new Map<string, TrackRecord>();
+    for (const track of localTracks) {
+      const id = track.spotifyTrackId?.trim();
+      if (id && !localBySpotifyId.has(id)) localBySpotifyId.set(id, track);
+    }
+    for (const item of liked.items) {
+      if (!item.localPath || !item.id) continue;
+      const local = localByPath.get(path.resolve(item.localPath));
+      if (local && !localBySpotifyId.has(item.id)) localBySpotifyId.set(item.id, local);
+    }
+
+    const seedSpotifyId = await this.resolveSeedSpotifyId(request, localTracks);
+    const seedKey = seedSpotifyId
+      ? `spotify:${seedSpotifyId}`
+      : trackKey("", request.title, request.artist);
+    exclude.add(seedKey);
+
+    const cacheKey = `radio:${seedSpotifyId || `${artistKey(request.artist)}|${spotifyKey(request.title)}`}`;
+    const cached = this.radioCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return {
+        ...cached.result,
+        tracks: cached.result.tracks
+          .filter((track) => !exclude.has(track.key))
+          .slice(0, limit),
+      };
+    }
+
+    const feedback = this.loadFeedback();
+    const disliked = new Set(feedback.dislikedTrackKeys);
+    const out: TrackRadioTrack[] = [];
+    const seen = new Set<string>([seedKey, ...exclude]);
+
+    const push = (track: TrackRadioTrack | null): void => {
+      if (!track) return;
+      if (seen.has(track.key) || disliked.has(track.key)) return;
+      seen.add(track.key);
+      out.push(track);
+    };
+
+    let source: TrackRadioResult["source"] = "fallback";
+
+    if (seedSpotifyId) {
+      try {
+        const mix = await this.deps.spotify.radioForSeed(`spotify:track:${seedSpotifyId}`);
+        if (mix?.tracks?.length) {
+          source = "spotify-radio";
+          for (const entry of mix.tracks) {
+            push(
+              this.toRadioTrack(
+                {
+                  id: entry.id,
+                  title: entry.title,
+                  artist: entry.artist,
+                  artists: entry.artists,
+                  album: entry.album ?? "",
+                  albumId: entry.albumId ?? null,
+                  coverUrl: entry.coverUrl ?? mix.coverUrl,
+                  durationMs: entry.durationMs,
+                },
+                localBySpotifyId,
+                localTracks,
+              ),
+            );
+            if (out.length >= limit) break;
+          }
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (out.length < limit) {
+      await this.fillTrackRadioFallback({
+        request,
+        seedSpotifyId,
+        localTracks,
+        localBySpotifyId,
+        liked,
+        limit,
+        push,
+        hasEnough: () => out.length >= limit,
+      });
+    }
+
+    const result: TrackRadioResult = {
+      seedSpotifyId,
+      tracks: out.slice(0, limit),
+      source,
+    };
+    this.radioCache.set(cacheKey, {
+      expiresAt: Date.now() + 30 * 60 * 1000,
+      result,
+    });
+    return result;
+  }
+
+  private normalizeTrackRadioRequest(raw: unknown): TrackRadioRequest & { limit: number } {
+    const record = (raw ?? {}) as Record<string, unknown>;
+    const title = typeof record.title === "string" ? record.title.trim() : "";
+    const artist = typeof record.artist === "string" ? record.artist.trim() : "";
+    const spotifyId =
+      typeof record.spotifyId === "string" && record.spotifyId.trim()
+        ? record.spotifyId.trim()
+        : undefined;
+    const duration =
+      typeof record.duration === "number" && Number.isFinite(record.duration)
+        ? Math.max(0, Math.round(record.duration))
+        : undefined;
+    const limitRaw =
+      typeof record.limit === "number" && Number.isFinite(record.limit)
+        ? Math.round(record.limit)
+        : 25;
+    return {
+      spotifyId,
+      title,
+      artist,
+      duration,
+      limit: Math.min(50, Math.max(5, limitRaw)),
+      excludeKeys: asStringArray(record.excludeKeys),
+    };
+  }
+
+  private async resolveSeedSpotifyId(
+    request: TrackRadioRequest,
+    localTracks: TrackRecord[],
+  ): Promise<string | null> {
+    if (request.spotifyId?.trim()) return request.spotifyId.trim();
+    const local = localTracks.find((track) => {
+      if (!track.spotifyTrackId) return false;
+      return (
+        spotifyKey(track.title) === spotifyKey(request.title) &&
+        areArtistsMatching(track.artist, request.artist)
+      );
+    });
+    if (local?.spotifyTrackId) return local.spotifyTrackId;
+
+    try {
+      const search = await this.deps.spotify.search(`${request.artist} ${request.title}`.trim());
+      const match = search.tracks.find((track) => {
+        const titleOk =
+          spotifyKey(track.title) === spotifyKey(request.title) ||
+          spotifyKey(track.title).includes(spotifyKey(request.title)) ||
+          spotifyKey(request.title).includes(spotifyKey(track.title));
+        const artistOk = splitArtists(request.artist).some((name) =>
+          areArtistsMatching(name, track.artist),
+        );
+        return titleOk && artistOk;
+      });
+      return match?.id ?? search.tracks[0]?.id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private toRadioTrack(
+    track: {
+      id?: string | null;
+      title: string;
+      artist: string;
+      artists?: string[];
+      album?: string;
+      albumId?: string | null;
+      coverUrl?: string | null;
+      durationMs?: number;
+    },
+    localBySpotifyId: Map<string, TrackRecord>,
+    localTracks: TrackRecord[],
+  ): TrackRadioTrack | null {
+    const title = track.title.trim();
+    const artist = track.artist.trim();
+    if (!title || !artist) return null;
+    const spotifyId = track.id?.trim() || null;
+    const local =
+      (spotifyId ? localBySpotifyId.get(spotifyId) : undefined) ??
+      localTracks.find(
+        (item) =>
+          spotifyKey(item.title) === spotifyKey(title) &&
+          areArtistsMatching(item.artist, artist),
+      ) ??
+      null;
+    return {
+      key: spotifyId ? `spotify:${spotifyId}` : trackKey("", title, artist),
+      spotifyId,
+      title,
+      artist,
+      artists:
+        track.artists && track.artists.length > 0
+          ? track.artists
+          : splitArtists(artist),
+      album: track.album?.trim() ?? local?.album ?? "",
+      albumId: track.albumId ?? null,
+      coverUrl: track.coverUrl ?? (local ? this.localCoverUrl(local) : null),
+      durationMs: track.durationMs ?? local?.durationMs ?? 0,
+      localPath: local?.path ?? null,
+    };
+  }
+
+  private localCoverUrl(track: TrackRecord): string | null {
+    const cover = track.coverPath?.trim() || track.coverFullPath?.trim() || null;
+    return cover;
+  }
+
+  private async fillTrackRadioFallback(args: {
+    request: TrackRadioRequest;
+    seedSpotifyId: string | null;
+    localTracks: TrackRecord[];
+    localBySpotifyId: Map<string, TrackRecord>;
+    liked: { items: LikedItem[] };
+    limit: number;
+    push: (track: TrackRadioTrack | null) => void;
+    hasEnough: () => boolean;
+  }): Promise<void> {
+    const {
+      request,
+      seedSpotifyId,
+      localTracks,
+      localBySpotifyId,
+      liked,
+      push,
+      hasEnough,
+    } = args;
+
+    const primaryArtist = splitArtists(request.artist)[0] ?? request.artist;
+    const localMatches = localTracks.filter((track) =>
+      areArtistsMatching(track.artist, primaryArtist),
+    );
+    for (const track of localMatches) {
+      push({
+        key: trackKey(track.spotifyTrackId ?? "", track.title, track.artist),
+        spotifyId: track.spotifyTrackId ?? null,
+        title: track.title,
+        artist: track.artist,
+        artists: splitArtists(track.artist),
+        album: track.album,
+        albumId: null,
+        coverUrl: this.localCoverUrl(track),
+        durationMs: track.durationMs,
+        localPath: track.path,
+      });
+      if (hasEnough()) return;
+    }
+
+    // Liked songs by same/related artists.
+    for (const item of liked.items) {
+      if (!areArtistsMatching(item.artist, primaryArtist)) continue;
+      push(
+        this.toRadioTrack(
+          {
+            id: item.id,
+            title: item.title,
+            artist: item.artist,
+            artists: splitArtists(item.artist),
+            album: item.album,
+            coverUrl: item.coverUrl,
+            durationMs: item.durationMs,
+          },
+          localBySpotifyId,
+          localTracks,
+        ),
+      );
+      if (hasEnough()) return;
+    }
+
+    // Related artists top tracks via existing discover graph.
+    try {
+      let artistId: string | null = null;
+      if (seedSpotifyId) {
+        const meta = await this.deps.spotify.trackMetadata(seedSpotifyId);
+        // no direct artist id in trackMetadata; fallback to search artist below
+        void meta;
+      }
+      const artistSearch = await this.deps.spotify.search(primaryArtist);
+      artistId = artistSearch.artists[0]?.id ?? null;
+      if (artistId) {
+        const overview = await this.deps.spotify.discoverArtist(artistId);
+        for (const related of (overview.related ?? []).slice(0, 6)) {
+          const rel = await this.deps.spotify.discoverArtist(related.id);
+          for (const top of (rel.topTracks ?? []).slice(0, 4)) {
+            push(this.toRadioTrack(top, localBySpotifyId, localTracks));
+            if (hasEnough()) return;
+          }
+        }
+        for (const top of (overview.topTracks ?? []).slice(0, 10)) {
+          push(this.toRadioTrack(top, localBySpotifyId, localTracks));
+          if (hasEnough()) return;
+        }
+      }
+    } catch {
+      // no-op, best-effort fallback
+    }
+
+    // Last resort: local collabs / same-artist by string contains.
+    for (const track of localTracks) {
+      if (!track.artist.toLowerCase().includes(primaryArtist.toLowerCase())) continue;
+      push(this.toRadioTrack({ ...track, id: track.spotifyTrackId ?? null, artists: splitArtists(track.artist), coverUrl: this.localCoverUrl(track) }, localBySpotifyId, localTracks));
+      if (hasEnough()) return;
+    }
   }
 
   async recordFeedback(raw: unknown): Promise<DiscoverPayload> {

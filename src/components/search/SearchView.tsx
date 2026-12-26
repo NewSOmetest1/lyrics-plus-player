@@ -42,6 +42,7 @@ import { useDownloadStore } from "@/store/downloadStore";
 import { useSpotifyCatalogStore } from "@/store/spotifyCatalogStore";
 import { useArtistCacheStore } from "@/store/artistCacheStore";
 import { useToastStore } from "@/store/toastStore";
+import { useTrackMenuStore } from "@/store/contextMenuStore";
 import { CoverArt } from "@/components/ui/CoverArt";
 import { EqualizerBars } from "@/components/ui/EqualizerBars";
 import {
@@ -125,6 +126,7 @@ const SearchTrackRow = memo(function SearchTrackRow({
   onPause,
   onPreview,
   onDownload,
+  onContextMenu,
 }: {
   track: SpotifyCatalogTrack;
   local: Track | null;
@@ -138,11 +140,17 @@ const SearchTrackRow = memo(function SearchTrackRow({
   onPause: () => void;
   onPreview: () => void;
   onDownload: (track: SpotifyCatalogTrack) => void;
+  onContextMenu?: (track: Track, x: number, y: number) => void;
 }) {
   return (
     <div
       role="row"
       tabIndex={local ? 0 : -1}
+      onContextMenu={(event) => {
+        if (!local || !onContextMenu) return;
+        event.preventDefault();
+        onContextMenu(local, event.clientX, event.clientY);
+      }}
       onDoubleClick={() => {
         if (local) onPlay(local);
       }}
@@ -431,6 +439,7 @@ export function SearchView() {
   const currentTrack = usePlayerStore((state) => state.currentTrack);
   const isPlaying = usePlayerStore((state) => state.isPlaying);
   const playTrack = usePlayerStore((state) => state.playTrack);
+  const openTrackMenu = useTrackMenuStore((state) => state.openMenu);
   const togglePlay = usePlayerStore((state) => state.togglePlay);
   const focusLyricsLine = usePlayerStore((state) => state.focusLyricsLine);
 
@@ -719,9 +728,9 @@ export function SearchView() {
 
   const playSearchTrack = useCallback(
     (track: Track) => {
-      void playTrack(track);
+      void usePlayerStore.getState().playTrackAndFillRadio(track, 0, [track], { source: "search", queueIndex: 0 });
     },
-    [playTrack],
+    [],
   );
 
   const playLyricsResult = useCallback(
@@ -1199,6 +1208,7 @@ export function SearchView() {
                           onPause={pausePlayback}
                           onPreview={() => playSearchStream(track)}
                           onDownload={downloadTrack}
+                          onContextMenu={(menuTrack, x, y) => openTrackMenu(menuTrack, x, y)}
                         />
                       );
                     }}

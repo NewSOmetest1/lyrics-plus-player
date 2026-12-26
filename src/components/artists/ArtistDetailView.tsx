@@ -46,6 +46,8 @@ import { useSpotifyCatalogStore } from "@/store/spotifyCatalogStore";
 import { useArtistCacheStore } from "@/store/artistCacheStore";
 import { useDownloadStore } from "@/store/downloadStore";
 import { useToastStore } from "@/store/toastStore";
+import { useTrackMenuStore } from "@/store/contextMenuStore";
+import { ArtistLinksMenu } from "@/components/artists/ArtistLinksMenu";
 import { CoverArt } from "@/components/ui/CoverArt";
 import { EqualizerBars } from "@/components/ui/EqualizerBars";
 import {
@@ -124,6 +126,7 @@ const PopularTrackRow = memo(function PopularTrackRow({
   onPause,
   onPreview,
   onDownload,
+  onContextMenu,
 }: {
   track: SpotifyCatalogTrack;
   local: Track | null;
@@ -137,12 +140,18 @@ const PopularTrackRow = memo(function PopularTrackRow({
   onPause: () => void;
   onPreview: () => void;
   onDownload: (track: SpotifyCatalogTrack) => void;
+  onContextMenu?: (track: Track, x: number, y: number) => void;
 }) {
   const albumTitle = track.album.trim() || local?.album?.trim() || "";
   return (
     <div
       role="row"
       tabIndex={local ? 0 : -1}
+      onContextMenu={(event) => {
+        if (!local || !onContextMenu) return;
+        event.preventDefault();
+        onContextMenu(local, event.clientX, event.clientY);
+      }}
       onDoubleClick={() => {
         if (local) onPlay(local);
       }}
@@ -317,6 +326,7 @@ export function ArtistDetailView() {
   const currentTrack = usePlayerStore((state) => state.currentTrack);
   const isPlaying = usePlayerStore((state) => state.isPlaying);
   const playTrack = usePlayerStore((state) => state.playTrack);
+  const openTrackMenu = useTrackMenuStore((state) => state.openMenu);
   const togglePlay = usePlayerStore((state) => state.togglePlay);
   const setShuffle = usePlayerStore((state) => state.setShuffle);
   const { goBack, navigate, canGoBack } = useNavigation();
@@ -742,14 +752,30 @@ export function ArtistDetailView() {
             }}
           />
 
-          <button
-            type="button"
-            onClick={back}
-            className="relative inline-flex h-8 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-3 text-[11px] font-semibold text-white/45 outline-none transition hover:bg-white/[0.08] hover:text-white focus-visible:ring-2 focus-visible:ring-accent/60"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back
-          </button>
+          <div className="relative flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={back}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-3 text-[11px] font-semibold text-white/45 outline-none transition hover:bg-white/[0.08] hover:text-white focus-visible:ring-2 focus-visible:ring-accent/60"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back
+            </button>
+            <ArtistLinksMenu
+              artist={{
+                id: selectedSpotifyArtistId || followedArtistId || profile?.id || "",
+                name: profile?.name || artistName,
+                spotifyUrl:
+                  profile?.id
+                    ? `https://open.spotify.com/artist/${profile.id}`
+                    : selectedSpotifyArtistId
+                      ? `https://open.spotify.com/artist/${selectedSpotifyArtistId}`
+                      : followedArtistId
+                        ? `https://open.spotify.com/artist/${followedArtistId}`
+                        : null,
+              }}
+            />
+          </div>
 
           <div className="relative mt-5 flex flex-col gap-5 sm:flex-row sm:items-end sm:gap-6">
             <motion.div
@@ -972,6 +998,7 @@ export function ArtistDetailView() {
                       onPause={pausePlayback}
                       onPreview={() => playPopularStream(track)}
                       onDownload={downloadTrack}
+                      onContextMenu={(menuTrack, x, y) => openTrackMenu(menuTrack, x, y)}
                     />
                   );
                 }}

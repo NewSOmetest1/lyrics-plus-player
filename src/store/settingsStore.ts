@@ -64,6 +64,9 @@ export interface ClientSettings {
   /** Which collection powers the Liked Songs playlist. */
   likedSongsSource: "local" | "spotify";
 
+  /** Automatically keep the queue filled with similar tracks. */
+  autoplayRadio: boolean;
+
   /** External downloader settings. */
   downloaderPythonPath: string;
   downloaderScriptPath: string;
@@ -107,6 +110,7 @@ export const DEFAULT_SETTINGS: ClientSettings = {
     { id: "unsynced", enabled: true },
   ],
   likedSongsSource: "local",
+  autoplayRadio: true,
   downloaderPythonPath: "python3",
   downloaderScriptPath: DEFAULT_DOWNLOADER_SCRIPT_PATH,
   downloaderMusicDir: DEFAULT_DOWNLOADER_MUSIC_DIR,
@@ -144,6 +148,7 @@ const KEYS: Record<Exclude<keyof ClientSettings, "providers" | "syncModes">, str
   inactiveTextColor: "lyrics_color_inactive",
   accentColor: "ui_accent",
   likedSongsSource: "liked_songs_source",
+  autoplayRadio: "autoplay_radio",
   downloaderPythonPath: "downloader_python_path",
   downloaderScriptPath: "downloader_script_path",
   downloaderMusicDir: "downloader_music_dir",
@@ -384,6 +389,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         raw.downloaderMusicDir || DEFAULT_SETTINGS.downloaderMusicDir,
       likedSongsSource:
         raw.likedSongsSource === "spotify" ? "spotify" : "local",
+      autoplayRadio: raw.autoplayRadio !== "0",
       providers,
       syncModes,
       loaded: true,

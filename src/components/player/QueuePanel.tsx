@@ -1,8 +1,9 @@
 import { useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ListMusic, Pause, Play, X } from "lucide-react";
+import { ListMusic, Pause, Play, Radio, X } from "lucide-react";
 import { usePlayerStore } from "@/store/playerStore";
 import { useTrackMenuStore } from "@/store/contextMenuStore";
+import { useSettingsStore } from "@/store/settingsStore";
 import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/format";
 import { CoverArt } from "@/components/ui/CoverArt";
@@ -24,10 +25,13 @@ export function QueuePanel() {
   const order = usePlayerStore((state) => state.shuffleOrder);
   const current = usePlayerStore((state) => state.currentTrack);
   const isPlaying = usePlayerStore((state) => state.isPlaying);
+  const radioLoading = usePlayerStore((state) => state.radioLoading);
   const playTrack = usePlayerStore((state) => state.playTrack);
   const togglePlay = usePlayerStore((state) => state.togglePlay);
   const toggleQueue = usePlayerStore((state) => state.toggleQueue);
   const openMenu = useTrackMenuStore((state) => state.openMenu);
+  const autoplayRadio = useSettingsStore((state) => state.autoplayRadio);
+  const updateSettings = useSettingsStore((state) => state.update);
 
   return (
     <AnimatePresence>
@@ -50,7 +54,7 @@ export function QueuePanel() {
             className="queue-popover lucid-queue-panel fixed bottom-[108px] right-3 z-[60] flex max-h-[min(480px,62vh)] w-[340px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#121218]/60 shadow-glass backdrop-blur-2xl"
           >
             <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <ListMusic className="h-4 w-4 text-accent" />
                 <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/70">
                   Queue
@@ -58,15 +62,38 @@ export function QueuePanel() {
                 <span className="rounded-full bg-white/[0.07] px-1.5 py-0.5 text-[9px] text-white/35">
                   {tracks.length}
                 </span>
+                {autoplayRadio && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold text-accent/80">
+                    <Radio className={cn("h-2.5 w-2.5", radioLoading && "animate-pulse")} />
+                    Radio
+                  </span>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={toggleQueue}
-                className="rounded-full p-1 text-white/30 transition hover:bg-white/10 hover:text-white"
-                aria-label="Close queue"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void updateSettings({ autoplayRadio: !autoplayRadio })}
+                  className={cn(
+                    "rounded-full px-2 py-1 text-[9px] font-semibold transition",
+                    autoplayRadio
+                      ? "bg-white/[0.08] text-white/75 hover:bg-white/[0.12]"
+                      : "bg-white/[0.04] text-white/35 hover:bg-white/[0.08] hover:text-white/65",
+                  )}
+                  aria-pressed={autoplayRadio}
+                  aria-label={autoplayRadio ? "Disable autoplay similar tracks" : "Enable autoplay similar tracks"}
+                  title={autoplayRadio ? "Autoplay similar tracks is on" : "Autoplay similar tracks is off"}
+                >
+                  Autoplay {autoplayRadio ? "On" : "Off"}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleQueue}
+                  className="rounded-full p-1 text-white/30 transition hover:bg-white/10 hover:text-white"
+                  aria-label="Close queue"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             {current && (

@@ -16,6 +16,7 @@ import type {
   SpotifyAlbumSummary,
   Track,
   TrackIndexClearResult,
+  TrackRadioResult,
 } from "@/types";
 import { normalizeLyricsMode } from "@/types";
 import { backend } from "@/lib/api";
@@ -225,6 +226,19 @@ interface PlayerState {
   currentTrack: Track | null;
   queueIndex: number;
   playbackQueue: Track[];
+  radioSeed: Track | null;
+  radioLoading: boolean;
+
+  playTrackAndFillRadio: (
+    track: Track,
+    startMs?: number,
+    queue?: Track[],
+    options?: { forceStream?: boolean; queueIndex?: number; source?: "search" | "manual" },
+  ) => Promise<void>;
+  startTrackRadio: (track: Track) => Promise<void>;
+  fillRadioQueue: (seed: Track, options?: { replace?: boolean; limit?: number }) => Promise<void>;
+  maybeRefillRadio: () => Promise<void>;
+  prefetchUpcomingStream: () => Promise<void>;
 
   view: AppView;
   librarySection: LibrarySection;
@@ -527,12 +541,100 @@ function refreshedQueue(state: PlayerState, tracks: Track[]) {
   return { playbackQueue, queueIndex, shuffleOrder };
 }
 
+let radioRequestToken = 0;
+let lastRadioFillKey = "";
+let lastPrefetchKey = "";
+let radioRefillInFlight = false;
+
+function trackRadioKey(track: Track): string {
+  const spotifyId = track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim();
+  if (spotifyId) return `spotify:${spotifyId}`;
+  return `track:${normalizeLookup(track.title)}::${normalizeLookup(track.artist)}`;
+}
+
+function normalizeLookup(value: string): string {
+  return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function queueTrackKey(track: Track): string {
+  return trackRadioKey(track);
+}
+
+function toQueueTrackFromRadio(entry: TrackRadioResult["tracks"][number], localTracks: Track[]): Track {
+  const local = entry.localPath
+    ? localTracks.find((track) => track.path === entry.localPath)
+    : undefined;
+  const byId = !local && entry.spotifyId
+    ? localTracks.find((track) => track.spotifyTrackId === entry.spotifyId)
+    : undefined;
+  const match = local ?? byId;
+  if (match) {
+    return { ...match, radioSource: true };
+  }
+  return {
+    id: `radio:${entry.spotifyId || normalizeLookup(entry.title + "-" + entry.artist)}`,
+    path: "",
+    title: entry.title,
+    artist: entry.artist,
+    album: entry.album || "",
+    albumArtist: entry.artist,
+    spotifyTrackId: entry.spotifyId,
+    genre: null,
+    year: null,
+    trackNo: null,
+    durationMs: entry.durationMs || 0,
+    format: "STREAM",
+    bitrate: null,
+    sampleRate: null,
+    bitDepth: null,
+    channels: null,
+    fileSize: 0,
+    fileName: "",
+    modifiedAt: 0,
+    coverPath: entry.coverUrl,
+    coverFullPath: entry.coverUrl,
+    coverPalettePath: entry.coverUrl,
+    hasEmbeddedLyrics: false,
+    addedAt: Date.now(),
+    isStream: true,
+    streamType: "full",
+    streamSource: null,
+    streamExpiresAt: null,
+    streamLookup: {
+      trackId: entry.spotifyId ?? undefined,
+      title: entry.title,
+      artist: entry.artist,
+      artists: entry.artists,
+      album: entry.album || undefined,
+      durationMs: entry.durationMs || undefined,
+      previewUrl: null,
+    },
+    streamReleaseId: entry.spotifyId ? `spotify-track-${entry.spotifyId}` : "spotify-radio",
+    streamSpotifyId: entry.spotifyId ?? undefined,
+    radioSource: true,
+  };
+}
+
+function mergeRadioQueue(existing: Track[], incoming: Track[], seedKey: string): Track[] {
+  const seen = new Set<string>([seedKey, ...existing.map(queueTrackKey)]);
+  const next = [...existing];
+  for (const track of incoming) {
+    const key = queueTrackKey(track);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(track);
+  }
+  return next;
+}
+
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   initialized: false,
   tracks: [],
   currentTrack: null,
   queueIndex: 0,
   playbackQueue: [],
+  radioSeed: null,
+  radioLoading: false,
 
   view: "library",
   librarySection: "tracks",
@@ -626,6 +728,153 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         title: "Could not load library",
         description: String(error),
       });
+    }
+  },
+
+  playTrackAndFillRadio: async (track, startMs = 0, queue, options) => {
+    await get().playTrack(track, startMs, queue, options);
+    if (options?.source !== "search") return;
+    if (!useSettingsStore.getState().autoplayRadio) return;
+    void get().fillRadioQueue(track, { replace: false, limit: 25 });
+  },
+
+  fillRadioQueue: async (seed, options) => {
+    const limit = options?.limit ?? 25;
+    const token = ++radioRequestToken;
+    const seedKey = trackRadioKey(seed);
+    const fillKey = `${seedKey}:${options?.replace ? "replace" : "append"}`;
+    if (!options?.replace && fillKey === lastRadioFillKey && get().radioLoading) return;
+    lastRadioFillKey = fillKey;
+    set({ radioLoading: true, radioSeed: seed });
+    try {
+      const state = get();
+      const excludeKeys = Array.from(new Set([seedKey, ...state.playbackQueue.map(queueTrackKey)]));
+      const result = await backend.getTrackRadio({
+        spotifyId: seed.streamSpotifyId || seed.spotifyTrackId || undefined,
+        title: seed.title,
+        artist: seed.artist,
+        duration: seed.durationMs || undefined,
+        limit,
+        excludeKeys,
+      });
+      if (token !== radioRequestToken) return;
+      const mapped = result.tracks.map((entry) => toQueueTrackFromRadio(entry, get().tracks));
+      const current = get();
+      const baseQueue = options?.replace ? [current.currentTrack ?? seed] : (current.playbackQueue.length ? current.playbackQueue : [current.currentTrack ?? seed]);
+      const nextQueue = mergeRadioQueue(baseQueue, mapped, seedKey);
+      const active = current.currentTrack ?? seed;
+      const queueIndex = queueSlot(nextQueue, active, current.queueIndex);
+      const shuffleOrder = current.shuffle ? shuffleSlots(nextQueue.length, queueIndex) : [];
+      set({ playbackQueue: nextQueue, queueIndex, shuffleOrder, radioLoading: false, radioSeed: seed });
+    } catch (error) {
+      if (token !== radioRequestToken) return;
+      set({ radioLoading: false });
+      console.warn("[radio] fill failed:", error);
+    }
+  },
+
+  startTrackRadio: async (track) => {
+    const token = ++radioRequestToken;
+    set({ radioLoading: true, radioSeed: track });
+    await get().playTrack(track, 0, [track], { queueIndex: 0 });
+    try {
+      const result = await backend.getTrackRadio({
+        spotifyId: track.streamSpotifyId || track.spotifyTrackId || undefined,
+        title: track.title,
+        artist: track.artist,
+        duration: track.durationMs || undefined,
+        limit: 30,
+        excludeKeys: [trackRadioKey(track)],
+      });
+      if (token !== radioRequestToken) return;
+      const mapped = result.tracks.map((entry) => toQueueTrackFromRadio(entry, get().tracks));
+      const current = get();
+      const base = current.currentTrack ?? track;
+      const queue = mergeRadioQueue([base], mapped, trackRadioKey(track));
+      const queueIndex = queueSlot(queue, base, 0);
+      set({
+        playbackQueue: queue,
+        queueIndex,
+        shuffleOrder: current.shuffle ? shuffleSlots(queue.length, queueIndex) : [],
+        radioLoading: false,
+        radioSeed: track,
+      });
+    } catch (error) {
+      if (token !== radioRequestToken) return;
+      set({ radioLoading: false });
+      useToastStore.getState().push({
+        kind: "error",
+        title: "Could not start track radio",
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  maybeRefillRadio: async () => {
+    const state = get();
+    if (!useSettingsStore.getState().autoplayRadio || radioRefillInFlight || state.radioLoading) return;
+    const queue = state.playbackQueue;
+    if (queue.length === 0) return;
+    const remaining = queue.length - (state.queueIndex + 1);
+    if (remaining > 2) return;
+    const seed = state.radioSeed ?? state.currentTrack;
+    if (!seed) return;
+    radioRefillInFlight = true;
+    const token = radioRequestToken;
+    try {
+      const excludeKeys = Array.from(new Set(queue.map(queueTrackKey)));
+      const result = await backend.getTrackRadio({
+        spotifyId: seed.streamSpotifyId || seed.spotifyTrackId || undefined,
+        title: seed.title,
+        artist: seed.artist,
+        duration: seed.durationMs || undefined,
+        limit: 20,
+        excludeKeys,
+      });
+      if (token !== radioRequestToken) return;
+      const mapped = result.tracks.map((entry) => toQueueTrackFromRadio(entry, get().tracks));
+      const latest = get();
+      const nextQueue = mergeRadioQueue(latest.playbackQueue, mapped, trackRadioKey(seed));
+      if (nextQueue.length !== latest.playbackQueue.length) {
+        const queueIndex = queueSlot(nextQueue, latest.currentTrack ?? seed, latest.queueIndex);
+        set({
+          playbackQueue: nextQueue,
+          queueIndex,
+          shuffleOrder: latest.shuffle ? shuffleSlots(nextQueue.length, queueIndex) : latest.shuffleOrder,
+        });
+      }
+    } catch (error) {
+      console.warn("[radio] refill failed:", error);
+    } finally {
+      radioRefillInFlight = false;
+    }
+  },
+
+  prefetchUpcomingStream: async () => {
+    const state = get();
+    const next = state.playbackQueue[state.queueIndex + 1];
+    if (!next?.isStream || next.path) return;
+    const key = `${queueTrackKey(next)}:${next.streamSpotifyId ?? ""}`;
+    if (lastPrefetchKey === key) return;
+    lastPrefetchKey = key;
+    try {
+      const resolved = await resolveStreamTrack(next, false);
+      const latest = get();
+      set({
+        playbackQueue: latest.playbackQueue.map((item) =>
+          queueTrackKey(item) === queueTrackKey(next) && item.isStream && !item.path
+            ? {
+                ...item,
+                path: resolved.path,
+                streamSource: resolved.streamSource,
+                streamExpiresAt: resolved.streamExpiresAt,
+                durationMs: resolved.durationMs || item.durationMs,
+              }
+            : item,
+        ),
+      });
+    } catch {
+      // best-effort prefetch
     }
   },
 
@@ -1422,6 +1671,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
     if (!current.isStream) noteListeningSnapshot(snapshot, current.path);
 
+    // Autoplay/radio: pre-resolve next stream and refill queue near end.
+    const duration = snapshot.durationMs || current.durationMs || 0;
+    const remainingMs = duration - snapshot.positionMs;
+    if (duration > 0 && !snapshot.paused && !snapshot.eof) {
+      const nearEnd = remainingMs <= 20_000 || snapshot.positionMs / duration >= 0.75;
+      if (nearEnd) {
+        void get().prefetchUpcomingStream();
+      }
+      const queueState = get().playbackQueue;
+      const left = queueState.length - (get().queueIndex + 1);
+      if (left <= 2) void get().maybeRefillRadio();
+    }
+
     // Streams never participate in the local crossfade/stat pipeline; their
     // next track starts from the ended event instead.
     if (current.isStream) return;
@@ -1441,8 +1703,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     ) {
       return;
     }
-    const remaining = snapshot.durationMs - snapshot.positionMs;
-    if (remaining <= 0 || remaining > crossfadeDuration * 1000) return;
+    const crossfadeRemaining = snapshot.durationMs - snapshot.positionMs;
+    if (crossfadeRemaining <= 0 || crossfadeRemaining > crossfadeDuration * 1000) return;
 
     const { playbackQueue, queueIndex, repeat, shuffleOrder, tracks } = get();
     const queue = playbackQueue.length > 0 ? playbackQueue : tracks;

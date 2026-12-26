@@ -2102,6 +2102,204 @@ function geniusSongUrl(song: GeniusSong): string | null {
   }
 }
 
+interface GeniusAlbum {
+  _type?: string;
+  name?: string;
+  full_title?: string;
+  url?: string;
+  artist?: { name?: string };
+}
+
+function geniusAlbumUrl(album: GeniusAlbum): string | null {
+  const raw = (album.url ?? "").trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.hostname !== "genius.com" && url.hostname !== "www.genius.com") return null;
+    if (!/^\/albums\/[^/]+\/[^/]+\/?$/.test(url.pathname)) return null;
+    return `${GENIUS_ORIGIN}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeAlbumName(value: string): string {
+  return value
+    .toLocaleLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/[’'`]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function selectGeniusAlbum(
+  albums: GeniusAlbum[],
+  title: string,
+  artist: string,
+): GeniusAlbum | null {
+  const wantedTitle = normalizeAlbumName(title);
+  const wantedArtist = normalizeForMatch(artist);
+  if (!wantedTitle) return null;
+  for (const album of albums) {
+    const name = (album.name ?? album.full_title ?? "").trim();
+    if (!name) continue;
+    if (normalizeAlbumName(name) !== wantedTitle) continue;
+    const rawArtist = (album.artist?.name ?? "").trim();
+    if (wantedArtist && rawArtist && !geniusArtistMatches(wantedArtist, rawArtist)) continue;
+    return album;
+  }
+  if (!wantedArtist) {
+    for (const album of albums) {
+      const name = (album.name ?? album.full_title ?? "").trim();
+      if (name && normalizeAlbumName(name) === wantedTitle) return album;
+    }
+  }
+  return null;
+}
+
+async function geniusSearchAlbums(query: string): Promise<GeniusAlbum[]> {
+  try {
+    const response = await net.fetch(
+      `${GENIUS_ORIGIN}/api/search/multi?q=${encodeURIComponent(query)}`,
+      {
+        headers: GENIUS_SEARCH_HEADERS,
+        signal: AbortSignal.timeout(GENIUS_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) return [];
+    const payload = (await response.json()) as GeniusSearchPayload;
+    const albums: GeniusAlbum[] = [];
+    const seen = new Set<string>();
+    for (const section of payload.response?.sections ?? []) {
+      for (const hit of section.hits ?? []) {
+        const result = hit.result as unknown as GeniusAlbum | undefined;
+        if (!result) continue;
+        const type = (hit.type ?? result._type ?? "").toLowerCase();
+        if (type !== "album") continue;
+        const url = result.url ?? "";
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        albums.push(result);
+      }
+    }
+    return albums;
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveGeniusAlbumUrl(input: {
+  title: string;
+  artist: string;
+}): Promise<string | null> {
+  const title = input.title.trim();
+  const artist = input.artist.trim();
+  const query = [artist, title].filter(Boolean).join(" ").trim();
+  if (!query) return null;
+  try {
+    const albums = await geniusSearchAlbums(query);
+    const album = selectGeniusAlbum(albums, title, artist);
+    return album ? geniusAlbumUrl(album) : null;
+  } catch (error) {
+    console.warn(
+      "[links] Genius album lookup failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    return null;
+  }
+}
+
+interface GeniusArtist {
+  _type?: string;
+  name?: string;
+  url?: string;
+}
+
+function geniusArtistUrl(artist: GeniusArtist): string | null {
+  const raw = (artist.url ?? "").trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.hostname !== "genius.com" && url.hostname !== "www.genius.com") return null;
+    if (!/^\/artists\/[^/]+\/?$/.test(url.pathname)) return null;
+    return `${GENIUS_ORIGIN}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeArtistName(value: string): string {
+  return value
+    .toLocaleLowerCase()
+    .replace(/[’'`]/g, "")
+    .replace(/[^\\p{L}\\p{N}]+/gu, " ")
+    .trim();
+}
+
+async function geniusSearchArtists(query: string): Promise<GeniusArtist[]> {
+  try {
+    const response = await net.fetch(
+      `${GENIUS_ORIGIN}/api/search/multi?q=${encodeURIComponent(query)}`,
+      {
+        headers: GENIUS_SEARCH_HEADERS,
+        signal: AbortSignal.timeout(GENIUS_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) return [];
+    const payload = (await response.json()) as GeniusSearchPayload;
+    const artists: GeniusArtist[] = [];
+    const seen = new Set<string>();
+    for (const section of payload.response?.sections ?? []) {
+      for (const hit of section.hits ?? []) {
+        const result = hit.result as unknown as GeniusArtist | undefined;
+        if (!result) continue;
+        const type = (hit.type ?? result._type ?? "").toLowerCase();
+        if (type !== "artist") continue;
+        const url = result.url ?? "";
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        artists.push(result);
+      }
+    }
+    return artists;
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveGeniusArtistUrl(name: string): Promise<string | null> {
+  const query = name.trim();
+  if (!query) return null;
+  const wanted = normalizeArtistName(query);
+  try {
+    const artists = await geniusSearchArtists(query);
+    for (const artist of artists) {
+      const candidate = normalizeArtistName(artist.name ?? "");
+      if (candidate && candidate === wanted) {
+        const url = geniusArtistUrl(artist);
+        if (url) return url;
+      }
+    }
+    // fallback: first artist result when names are close by contains
+    for (const artist of artists) {
+      const candidate = normalizeArtistName(artist.name ?? "");
+      if (!candidate) continue;
+      if (candidate.includes(wanted) || wanted.includes(candidate)) {
+        const url = geniusArtistUrl(artist);
+        if (url) return url;
+      }
+    }
+  } catch (error) {
+    console.warn(
+      "[links] Genius artist lookup failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  return null;
+}
+
+
 /** Find the `</div>` matching a `<div>` whose opening tag ends at `start`. */
 function geniusDivBounds(
   html: string,

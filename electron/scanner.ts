@@ -539,6 +539,11 @@ export async function scanLibrary(
 }
 
 export function defaultMusicDir(): string {
+  if (process.platform === "win32") {
+    const home = process.env.USERPROFILE ?? process.env.HOME ?? "";
+    const music = path.join(home, "Music");
+    return existsSync(music) ? music : home;
+  }
   const home = process.env.HOME ?? "";
   const music = path.join(home, "Music");
   return existsSync(music) ? music : home;

@@ -10,6 +10,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build && electron-builder",
     "build:app": "tsc -b && vite build",
+    "build:linux": "npm run build:app && electron-builder --linux AppImage --x64 --publish never",
+    "build:win": "npm run build:app && electron-builder --win portable nsis --x64 --publish never",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "test:lyrics": "node --experimental-strip-types scripts/test-providers.ts",
@@ -81,6 +83,32 @@
       "executableName": "lyrics-plus-player",
       "category": "AudioVideo",
       "icon": "assets/icon.png"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "executableName": "LyricsPlus"
+    },
+    "portable": {
+      "artifactName": "LyricsPlus-${version}-${arch}-Portable.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "LyricsPlus-${version}-${arch}-Setup.${ext}"
     }
   },
   "allowScripts": {

@@ -39,6 +39,11 @@ function normalizePath(value: string): string {
   return path.normalize(value);
 }
 
+function pathKey(value: string): string {
+  const normalized = normalizePath(value);
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
 function uniquePaths(paths: unknown): string[] {
   if (!Array.isArray(paths)) return [];
   const seen = new Set<string>();
@@ -48,8 +53,9 @@ function uniquePaths(paths: unknown): string[] {
     const trimmed = value.trim();
     if (!trimmed) continue;
     const normalized = normalizePath(trimmed);
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
+    const key = pathKey(normalized);
+    if (seen.has(key)) continue;
+    seen.add(key);
     result.push(normalized);
   }
   return result;
@@ -292,7 +298,8 @@ export class PlaylistStore {
     const trimmed = trackPath.trim();
     if (!trimmed) throw new Error("Track path cannot be empty");
     const next = normalizePath(trimmed);
-    if (playlist.trackPaths.some((item) => normalizePath(item) === next)) {
+    const nextKey = pathKey(next);
+    if (playlist.trackPaths.some((item) => pathKey(item) === nextKey)) {
       return { playlist: structuredClone(playlist), added: false };
     }
     playlist.trackPaths.push(next);
@@ -307,8 +314,8 @@ export class PlaylistStore {
   ): { playlist: Playlist; removed: boolean } {
     const playlist = this.get(playlistId);
     if (!playlist) throw new Error("Playlist not found");
-    const target = normalizePath(trackPath.trim());
-    const next = playlist.trackPaths.filter((item) => normalizePath(item) !== target);
+    const target = pathKey(trackPath.trim());
+    const next = playlist.trackPaths.filter((item) => pathKey(item) !== target);
     if (next.length === playlist.trackPaths.length) {
       return { playlist: structuredClone(playlist), removed: false };
     }
@@ -331,8 +338,9 @@ export class PlaylistStore {
     if (!trimmed) throw new Error("Track path cannot be empty");
     const playlist = this.get(LIKED_PLAYLIST_ID) ?? this.ensureLiked();
     const target = normalizePath(trimmed);
+    const targetKey = pathKey(target);
     const exists = playlist.trackPaths.some(
-      (item) => normalizePath(item) === target,
+      (item) => pathKey(item) === targetKey,
     );
     if (liked === exists) {
       return { playlist: structuredClone(playlist), changed: false };
@@ -341,7 +349,7 @@ export class PlaylistStore {
       playlist.trackPaths.unshift(target);
     } else {
       playlist.trackPaths = playlist.trackPaths.filter(
-        (item) => normalizePath(item) !== target,
+        (item) => pathKey(item) !== targetKey,
       );
     }
     playlist.updatedAt = Date.now();

@@ -50,6 +50,9 @@ export type {
   DiscoverRadioTrack,
   DiscoverSource,
   DiscoverTrack,
+  TrackRadioRequest,
+  TrackRadioTrack,
+  TrackRadioResult,
   TrackFileDeleteResult,
   TrackIndexClearResult,
 } from "../electron/api";
@@ -156,6 +159,8 @@ export interface Track {
   streamReleaseId?: string;
   /** Spotify id, duplicated for stream rows without a local track record. */
   streamSpotifyId?: string;
+  /** Track was appended by Track Radio / autoplay. */
+  radioSource?: boolean;
 }
 
 /** One best matching lyric line from the library cache. */

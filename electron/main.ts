@@ -25,8 +25,12 @@ import {
   type TestProviderId,
 } from "./lyrics";
 import {
+  albumFromLinkRequest,
+  artistFromLinkRequest,
   isTrackLinkService,
   isTrackServiceUrl,
+  resolveAlbumLink,
+  resolveArtistLink,
   resolveTrackLink,
   trackFromLinkRequest,
 } from "./track-links";
@@ -65,6 +69,7 @@ import {
 } from "./downloader";
 import { ReleasesStore } from "./releases";
 import {
+  isMissingYtDlpError,
   normalizePreviewLookup,
   resolveFullStream,
   resolvePreviewTrack,
@@ -95,7 +100,10 @@ function perfMark(name: string): void {
 }
 
 if (process.platform === "linux" && process.env.WAYLAND_DISPLAY) {
-  app.commandLine.appendSwitch("enable-features", "UseOzonePlatform,WaylandWindowDecorations");
+  app.commandLine.appendSwitch(
+    "enable-features",
+    "UseOzonePlatform,WaylandWindowDecorations",
+  );
   app.commandLine.appendSwitch("ozone-platform", "wayland");
 }
 
@@ -125,6 +133,7 @@ let spotifyCatalog: SpotifyCatalogService;
 let recommendations: RecommendationsService;
 let artistCache: ArtistCacheStore;
 let downloads: DownloadManager;
+let ytDlpMissingNotified = false;
 
 /**
  * Fill fileName/mtime for libraries created before AIMP sorting existed, so
@@ -561,6 +570,26 @@ function registerIpc(): void {
     );
   });
 
+  ipcMain.handle("album-links:resolve", async (_event, payload: unknown) => {
+    const album = albumFromLinkRequest(payload);
+    if (!album) throw new Error("Album not found");
+    const request = (payload ?? {}) as { service?: unknown; force?: unknown };
+    if (!isTrackLinkService(request.service)) {
+      throw new Error("Unsupported link service");
+    }
+    return resolveAlbumLink(album, request.service, request.force === true);
+  });
+
+  ipcMain.handle("artist-links:resolve", async (_event, payload: unknown) => {
+    const artist = artistFromLinkRequest(payload);
+    if (!artist) throw new Error("Artist not found");
+    const request = (payload ?? {}) as { service?: unknown; force?: unknown };
+    if (!isTrackLinkService(request.service)) {
+      throw new Error("Unsupported link service");
+    }
+    return resolveArtistLink(artist, request.service, request.force === true);
+  });
+
   ipcMain.handle("links:open", async (_event, payload: unknown) => {
     if (!isTrackServiceUrl(payload)) throw new Error("Unsupported link");
     await shell.openExternal(payload);
@@ -822,6 +851,10 @@ function registerIpc(): void {
     return recommendations.getRadioMix(playlistId);
   });
 
+  ipcMain.handle("radio:getForTrack", async (_event, payload: unknown) => {
+    return recommendations.getTrackRadio(payload);
+  });
+
   ipcMain.handle("releases:get", async () => {
     const status = await spotifyStatusPayload();
     return releases.getFeed(status.authenticated);
@@ -844,7 +877,24 @@ function registerIpc(): void {
   ipcMain.handle("preview:fullStream", async (_event, payload: unknown) => {
     const input = normalizePreviewLookup(payload);
     if (!input) throw new Error("A title and artist are required.");
-    return resolveFullStream(input);
+    try {
+      return await resolveFullStream(input);
+    } catch (error) {
+      if (isMissingYtDlpError(error)) {
+        if (!ytDlpMissingNotified) {
+          ytDlpMissingNotified = true;
+          send("toast:push", {
+            kind: "info",
+            title: "Full streaming unavailable",
+            description:
+              "yt-dlp is not installed. Playing 30-second previews when available.",
+          });
+        }
+        const preview = await resolvePreviewTrack(input);
+        if (preview) return preview;
+      }
+      throw error;
+    }
   });
 
   ipcMain.handle("releases:sync", async () => {

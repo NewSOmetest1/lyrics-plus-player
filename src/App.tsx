@@ -473,6 +473,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const unlisten = window.electronAPI?.on<{
+      kind?: "info" | "success" | "error";
+      title?: string;
+      description?: string;
+    }>("toast:push", (payload) => {
+      if (!payload?.title) return;
+      useToastStore.getState().push({
+        kind: payload.kind ?? "info",
+        title: payload.title,
+        description: payload.description,
+      });
+    });
+    return () => unlisten?.();
+  }, []);
+
+  useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
 

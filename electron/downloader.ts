@@ -22,9 +22,12 @@ import type {
   TrackRecord,
 } from "./types";
 
-export const DEFAULT_PYTHON_PATH = "python3";
+export const DEFAULT_PYTHON_PATH = process.platform === "win32" ? "python" : "python3";
 export const DEFAULT_SCRIPT_PATH = "";
-export const DEFAULT_MUSIC_DIR = "~/StreamripDownloads";
+export const DEFAULT_MUSIC_DIR =
+  process.platform === "win32"
+    ? path.join(os.homedir(), "Music")
+    : "~/StreamripDownloads";
 
 const SOULSEEK_PERCENT = /(\d+(?:\.\d+)?)\s*%/;
 const SOULSEEK_SPEED = /(\d+(?:\.\d+)?)\s*KiB\/s/i;
@@ -546,8 +549,9 @@ export class DownloadManager {
       current.message = "Already in library";
       current.speed = null;
       const pathMatch = /:\s*(.+)$/.exec(trimmed);
-      if (pathMatch?.[1] && pathMatch[1].trim().startsWith("/")) {
-        current.filePath = pathMatch[1].trim();
+      const candidate = pathMatch?.[1]?.trim() ?? "";
+      if (candidate && (candidate.startsWith("/") || /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith("\\\\"))) {
+        current.filePath = candidate;
       }
       return;
     }
@@ -591,8 +595,9 @@ export class DownloadManager {
     if (/✅\s*Soulseek FLAC принят/i.test(trimmed)) {
       current.source = "P2P";
       const pathMatch = /:\s*(.+)$/.exec(trimmed);
-      if (pathMatch?.[1] && pathMatch[1].startsWith("/")) {
-        current.filePath = pathMatch[1].trim();
+      const candidate = pathMatch?.[1]?.trim() ?? "";
+      if (candidate && (candidate.startsWith("/") || /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith("\\\\"))) {
+        current.filePath = candidate;
         batch.stdoutPaths.set(current.id, current.filePath);
       }
     } else if (/✅\s*Mornye успешно загрузил Lossless/i.test(trimmed)) {

@@ -587,6 +587,35 @@ export interface DiscoverRadioMix extends DiscoverRadioMixSummary {
   tracks: DiscoverRadioTrack[];
 }
 
+export interface TrackRadioRequest {
+  spotifyId?: string;
+  title: string;
+  artist: string;
+  duration?: number;
+  limit?: number;
+  excludeKeys?: string[];
+}
+
+export interface TrackRadioTrack {
+  key: string;
+  spotifyId: string | null;
+  title: string;
+  artist: string;
+  artists: string[];
+  album: string;
+  albumId: string | null;
+  coverUrl: string | null;
+  durationMs: number;
+  localPath: string | null;
+}
+
+export interface TrackRadioResult {
+  seedSpotifyId: string | null;
+  tracks: TrackRadioTrack[];
+  source: "spotify-radio" | "fallback";
+}
+
+
 /** A new artist card shown in the horizontal recommendation rail. */
 export interface DiscoverArtist {
   key: string;

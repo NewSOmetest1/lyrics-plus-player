@@ -2,9 +2,9 @@
 
 **English** · [Русский](README.ru.md)
 
-A local-first desktop music player for Linux with karaoke-grade lyrics,
-listening stats, Discord Rich Presence, a Spotify release feed and an external
-lossless downloader. Built with **Electron 45 (Chromium)**, **React 18**,
+A local-first desktop music player for Linux and Windows with karaoke-grade lyrics,
+listening stats, Discord Rich Presence, a Spotify release feed, Track Radio autoplay
+and an external lossless downloader. Built with **Electron 45 (Chromium)**, **React 18**,
 **TypeScript**, **Tailwind**, **framer-motion** and **Zustand**.
 
 ![Lyrics+](assets/icon.png)
@@ -24,8 +24,11 @@ Screenshots use the built-in demo library from the browser preview.
 
 ## Features
 
+- **Linux + Windows builds** — AppImage for Linux and portable/NSIS builds for Windows.
 - **Hardware-accelerated playback** — Chromium media pipeline, FLAC / Hi-Res
   FLAC / ALAC / WAV / MP3 / OPUS / OGG / M4A / AAC.
+- **Track Radio / Autoplay** — start a track and keep the queue going with similar tracks,
+  or use **Start Track Radio** from track context menus.
 - **Karaoke lyrics** — line-by-line and word-by-word sweep, click any line to
   seek, smooth centered scrolling, fade-out blur, and per-track timing offsets.
 - **Multi-folder local library** — `music-metadata` reads tags, embedded covers
@@ -56,6 +59,7 @@ Screenshots use the built-in demo library from the browser preview.
   LRCLIB, Spotify (sp_dc cookie), Musixmatch (autonomous token), embedded tags
   and Genius (public web search, plain text fallback). Local `.lrc` sidecars
   always win.
+- **Quick links menus** — copy/open Spotify and Genius links from track, album and artist pages.
 - **Lyrics search** — search every cached lyric line across the library, get a
   highlighted snippet, and jump to the matching timestamp or plain-text line.
 - **Browser preview** — the UI runs in a normal browser with a demo library and
@@ -63,9 +67,10 @@ Screenshots use the built-in demo library from the browser preview.
 
 ## Requirements
 
-- Linux with PipeWire, PulseAudio or ALSA (Wayland or X11)
+- Linux (PipeWire/PulseAudio/ALSA, Wayland or X11) or Windows 10/11
 - Node.js 18+ and npm
 - No Rust toolchain required
+- Optional for full streaming/radio fallback resolution: `yt-dlp` in PATH (or `YT_DLP_PATH`)
 - Optional for downloads: Python 3 and an external downloader script
   with its own dependencies
 - Optional for releases and Spotify lyrics: a Spotify account, signed in
@@ -88,13 +93,14 @@ badge and the app uses a demo library. No audio is produced in the browser.
 ### Production build
 
 ```bash
-npm run build        # typecheck + Vite + AppImage
+npm run build        # typecheck + Vite + electron-builder (current platform default)
 npm run build:app    # typecheck + Vite only
-npm run dist         # package the current dist/ into an AppImage
+npm run build:linux  # AppImage (x64)
+npm run build:win    # Windows portable + NSIS (x64)
+npm run dist         # package the current dist/ with electron-builder
 ```
 
-Bundles are written under `release/` as
-`LyricsPlus-<version>-<arch>.AppImage`.
+Bundles are written under `release/` (AppImage / Windows portable `.exe` / NSIS setup `.exe`).
 
 ### Releases
 

@@ -1,6 +1,8 @@
 import type { LibraryStore } from "./store";
 import type { TrackRecord } from "./types";
 import {
+  resolveGeniusAlbumUrl,
+  resolveGeniusArtistUrl,
   resolveGeniusTrackUrl,
   resolveSpotifyTrackUrl,
 } from "./lyrics";
@@ -120,6 +122,130 @@ export function isTrackLinkService(
   return value === "spotify" || value === "genius";
 }
 
+interface AlbumLinkRequest {
+  id?: unknown;
+  title?: unknown;
+  artist?: unknown;
+  spotifyUrl?: unknown;
+}
+
+export interface AlbumLinkTarget {
+  id: string;
+  title: string;
+  artist: string;
+  spotifyUrl: string | null;
+}
+
+interface ArtistLinkRequest {
+  id?: unknown;
+  name?: unknown;
+  spotifyUrl?: unknown;
+}
+
+export interface ArtistLinkTarget {
+  id: string;
+  name: string;
+  spotifyUrl: string | null;
+}
+
+function albumCacheKey(album: AlbumLinkTarget, service: TrackLinkService): string {
+  return ["album", service, album.id, album.title, album.artist].join("\u0000");
+}
+
+export function albumFromLinkRequest(input: unknown): AlbumLinkTarget | null {
+  if (!input || typeof input !== "object") return null;
+  const request = input as AlbumLinkRequest;
+  const title = text(request.title);
+  const artist = text(request.artist);
+  const id = text(request.id);
+  if (!title && !artist && !id) return null;
+  return {
+    id,
+    title: title || "Unknown album",
+    artist,
+    spotifyUrl: text(request.spotifyUrl) || null,
+  };
+}
+
+export async function resolveAlbumLink(
+  album: AlbumLinkTarget,
+  service: TrackLinkService,
+  force = false,
+): Promise<string | null> {
+  const key = albumCacheKey(album, service);
+  const cached = linkCache.get(key);
+  if (!force && cached && cached.expiresAt > Date.now()) return cached.url;
+
+  if (service === "spotify") {
+    const direct = album.spotifyUrl?.trim();
+    if (direct && /^https?:\/\/open\.spotify\.com\/album\/[A-Za-z0-9]{22}/.test(direct)) {
+      remember(key, direct);
+      return direct;
+    }
+    const id = album.id.trim();
+    const url = /^[A-Za-z0-9]{22}$/.test(id) ? `https://open.spotify.com/album/${id}` : null;
+    remember(key, url);
+    return url;
+  }
+
+  const lookup = resolveGeniusAlbumUrl(album);
+  const result = await lookupWithTimeout(lookup, LOOKUP_TIMEOUT_MS.genius);
+  if (result.timedOut) {
+    void lookup.then((url) => { if (url) remember(key, url); }).catch(() => undefined);
+    throw new Error("genius lookup timed out");
+  }
+  remember(key, result.url);
+  return result.url;
+}
+
+function artistCacheKey(artist: ArtistLinkTarget, service: TrackLinkService): string {
+  return ["artist", service, artist.id, artist.name].join("\u0000");
+}
+
+export function artistFromLinkRequest(input: unknown): ArtistLinkTarget | null {
+  if (!input || typeof input !== "object") return null;
+  const request = input as ArtistLinkRequest;
+  const name = text(request.name);
+  const id = text(request.id);
+  if (!name && !id) return null;
+  return {
+    id,
+    name: name || "Unknown artist",
+    spotifyUrl: text(request.spotifyUrl) || null,
+  };
+}
+
+export async function resolveArtistLink(
+  artist: ArtistLinkTarget,
+  service: TrackLinkService,
+  force = false,
+): Promise<string | null> {
+  const key = artistCacheKey(artist, service);
+  const cached = linkCache.get(key);
+  if (!force && cached && cached.expiresAt > Date.now()) return cached.url;
+
+  if (service === "spotify") {
+    const direct = artist.spotifyUrl?.trim();
+    if (direct && /^https?:\/\/open\.spotify\.com\/artist\/[A-Za-z0-9]{22}/.test(direct)) {
+      remember(key, direct);
+      return direct;
+    }
+    const id = artist.id.trim();
+    const url = /^[A-Za-z0-9]{22}$/.test(id) ? `https://open.spotify.com/artist/${id}` : null;
+    remember(key, url);
+    return url;
+  }
+
+  const lookup = resolveGeniusArtistUrl(artist.name);
+  const result = await lookupWithTimeout(lookup, LOOKUP_TIMEOUT_MS.genius);
+  if (result.timedOut) {
+    void lookup.then((url) => { if (url) remember(key, url); }).catch(() => undefined);
+    throw new Error("genius lookup timed out");
+  }
+  remember(key, result.url);
+  return result.url;
+}
+
 interface TrackLinkRequest {
   id?: unknown;
   title?: unknown;
@@ -198,10 +324,10 @@ export function isTrackServiceUrl(value: unknown): value is string {
     const url = new URL(value);
     if (url.protocol !== "https:") return false;
     if (url.hostname === "open.spotify.com") {
-      return /^\/track\/[A-Za-z0-9]{22}\/?$/.test(url.pathname);
+      return /^\/(track|album|artist)\/[A-Za-z0-9]{22}\/?$/.test(url.pathname);
     }
     if (url.hostname === "genius.com" || url.hostname === "www.genius.com") {
-      return /^\/[^/]+-lyrics\/?$/.test(url.pathname);
+      return /^\/(?:albums\/[^/]+\/[^/]+|artists\/[^/]+|[^/]+-lyrics)\/?$/.test(url.pathname);
     }
     return false;
   } catch {

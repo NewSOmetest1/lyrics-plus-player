@@ -9,6 +9,7 @@ import {
   ListPlus,
   Loader2,
   Play,
+  Radio,
   Trash2,
 } from "lucide-react";
 
@@ -89,6 +90,7 @@ export function TrackContextMenu() {
     localLiked || (likedSongsSource === "spotify" && spotifyLiked);
   const playTrack = usePlayerStore((state) => state.playTrack);
   const addToQueue = usePlayerStore((state) => state.addToQueue);
+  const startTrackRadio = usePlayerStore((state) => state.startTrackRadio);
   const openCreate = usePlaylistDialogStore((state) => state.openCreate);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -260,6 +262,14 @@ export function TrackContextMenu() {
             onClick={() => {
               close();
               addToQueue(track);
+            }}
+          />
+          <MenuItem
+            icon={<Radio className="h-3.5 w-3.5" />}
+            label="Start Track Radio"
+            onClick={() => {
+              close();
+              void startTrackRadio(track);
             }}
           />
 

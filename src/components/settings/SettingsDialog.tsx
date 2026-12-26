@@ -1082,6 +1082,12 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                     description="Blend tracks together with the Web Audio engine"
                   >
                     <Toggle
+                      label="Autoplay similar tracks"
+                      description="Keep the queue going with Track Radio after a track ends or when a search track starts"
+                      checked={settings.autoplayRadio}
+                      onChange={(value) => update({ autoplayRadio: value })}
+                    />
+                    <Toggle
                       label="Enable crossfade"
                       description="Fade the old track out while the next one fades in"
                       checked={settings.crossfadeEnabled}

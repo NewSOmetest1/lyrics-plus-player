@@ -40,6 +40,7 @@ import {
   type TrackDownloadState,
 } from "@/components/ui/TrackStatusAction";
 import { SpotifyArtwork } from "@/components/spotify/SpotifyCards";
+import { AlbumLinksMenu } from "@/components/albums/AlbumLinksMenu";
 
 const TRACK_GRID =
   "grid-cols-[24px_minmax(0,1fr)_140px_28px] md:grid-cols-[28px_minmax(0,2fr)_92px_200px_28px_52px]";
@@ -430,14 +431,24 @@ export function AlbumDetailView() {
             }}
           />
 
-          <button
-            type="button"
-            onClick={back}
-            className="relative inline-flex h-8 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-3 text-[11px] font-semibold text-white/45 outline-none transition hover:bg-white/[0.08] hover:text-white focus-visible:ring-2 focus-visible:ring-accent/60"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back
-          </button>
+          <div className="relative flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={back}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-3 text-[11px] font-semibold text-white/45 outline-none transition hover:bg-white/[0.08] hover:text-white focus-visible:ring-2 focus-visible:ring-accent/60"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back
+            </button>
+            <AlbumLinksMenu
+              album={{
+                id: album.id,
+                title: album.title,
+                artist: album.artist,
+                spotifyUrl: album.spotifyUrl,
+              }}
+            />
+          </div>
 
           <div className="relative mt-5 flex flex-col gap-5 sm:flex-row sm:items-end sm:gap-6">
             <motion.div

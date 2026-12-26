@@ -406,13 +406,61 @@ export async function resolvePreviewTrack(
   return result;
 }
 
+export class MissingYtDlpError extends Error {
+  constructor() {
+    super("yt-dlp is not installed");
+    this.name = "MissingYtDlpError";
+  }
+}
+
+export function isMissingYtDlpError(error: unknown): boolean {
+  return (
+    error instanceof MissingYtDlpError ||
+    ((error as NodeJS.ErrnoException | null)?.code === "ENOENT" &&
+      /yt-dlp/i.test(String((error as Error | null)?.message ?? "")))
+  );
+}
+
+function ytDlpCandidates(): string[] {
+  const configured = process.env.YT_DLP_PATH?.trim();
+  if (configured) return [configured];
+  if (process.platform === "win32") return ["yt-dlp.exe", "yt-dlp"];
+  return ["yt-dlp"];
+}
+
+async function execYtDlp(
+  args: string[],
+  maxBuffer: number,
+): Promise<string | null> {
+  let missing = 0;
+  for (const bin of ytDlpCandidates()) {
+    try {
+      const { stdout } = await execFileAsync(bin, args, {
+        timeout: YT_DLP_TIMEOUT_MS,
+        maxBuffer,
+        windowsHide: true,
+        encoding: "utf8",
+      });
+      return stdout;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") {
+        missing += 1;
+        continue;
+      }
+      return null;
+    }
+  }
+  if (missing > 0) throw new MissingYtDlpError();
+  return null;
+}
+
 async function ytDlpDirectUrl(
   target: string,
   extraArgs: string[] = [],
 ): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync(
-      process.env.YT_DLP_PATH?.trim() || "yt-dlp",
+    const stdout = await execYtDlp(
       [
         "-f",
         // Only progressive HTTPS audio. HLS formats are `m3u8_native` and
@@ -429,25 +477,16 @@ async function ytDlpDirectUrl(
         ...extraArgs,
         target,
       ],
-      {
-        timeout: YT_DLP_TIMEOUT_MS,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-        encoding: "utf8",
-      },
+      4 * 1024 * 1024,
     );
+    if (stdout === null) return null;
     const url = stdout
       .split(/\r?\n/)
       .map((line) => line.trim())
       .find((line) => Boolean(directHttps(line)));
     return url ? directHttps(url) : null;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT") {
-      throw new Error(
-        "yt-dlp is not installed. Install it to use full-stream previews.",
-      );
-    }
+    if (isMissingYtDlpError(error)) throw error;
     return null;
   }
 }
@@ -587,24 +626,15 @@ async function ytDlpSearchEntries(
   prefix = "ytsearch6",
 ): Promise<YtSearchEntry[]> {
   try {
-    const { stdout } = await execFileAsync(
-      process.env.YT_DLP_PATH?.trim() || "yt-dlp",
-      [
-        "-J",
-        "--flat-playlist",
-        "--no-warnings",
-        `${prefix}:${query}`,
-      ],
-      {
-        timeout: YT_DLP_TIMEOUT_MS,
-        maxBuffer: 8 * 1024 * 1024,
-        windowsHide: true,
-        encoding: "utf8",
-      },
+    const stdout = await execYtDlp(
+      ["-J", "--flat-playlist", "--no-warnings", `${prefix}:${query}`],
+      8 * 1024 * 1024,
     );
+    if (stdout === null) return [];
     const payload = JSON.parse(stdout) as { entries?: YtSearchEntry[] };
     return Array.isArray(payload.entries) ? payload.entries : [];
-  } catch {
+  } catch (error) {
+    if (isMissingYtDlpError(error)) throw error;
     return [];
   }
 }
@@ -810,10 +840,7 @@ function entryTarget(entry: YtSearchEntry | null): string | null {
   return null;
 }
 
-/**
- * Direct full-track stream through yt-dlp. Only the resolved URL is returned:
- * no media file is written to disk.
- */
+
 export async function resolveFullStream(
   input: PreviewLookup,
 ): Promise<PreviewPlaybackSource> {
@@ -835,39 +862,44 @@ export async function resolveFullStream(
     "--extractor-args",
     "youtube:player_client=visionos",
   ];
-  const entries = await searchEntries(query);
-  const youtubeUrl = await playableCandidateUrl(
-    rankYoutubeEntries(entries, input),
-    youtubeArgs,
-    3,
-  );
 
-  if (youtubeUrl) {
-    const result: PreviewPlaybackSource = {
-      url: youtubeUrl,
-      source: "youtube",
-      kind: "full",
-      expiresAt: Date.now() + STREAM_TTL_MS,
-    };
-    remember(streamCache, key, result, STREAM_TTL_MS);
-    return result;
-  }
+  try {
+    const entries = await searchEntries(query);
+    const youtubeUrl = await playableCandidateUrl(
+      rankYoutubeEntries(entries, input),
+      youtubeArgs,
+      3,
+    );
 
-  const soundcloudEntries = await searchEntries(query, "scsearch5");
-  const soundcloudUrl = await playableCandidateUrl(
-    rankSoundcloudEntries(soundcloudEntries, input),
-    [],
-    1,
-  );
-  if (soundcloudUrl) {
-    const result: PreviewPlaybackSource = {
-      url: soundcloudUrl,
-      source: "soundcloud",
-      kind: "full",
-      expiresAt: Date.now() + SOUNDCLOUD_STREAM_TTL_MS,
-    };
-    remember(streamCache, key, result, SOUNDCLOUD_STREAM_TTL_MS);
-    return result;
+    if (youtubeUrl) {
+      const result: PreviewPlaybackSource = {
+        url: youtubeUrl,
+        source: "youtube",
+        kind: "full",
+        expiresAt: Date.now() + STREAM_TTL_MS,
+      };
+      remember(streamCache, key, result, STREAM_TTL_MS);
+      return result;
+    }
+
+    const soundcloudEntries = await searchEntries(query, "scsearch5");
+    const soundcloudUrl = await playableCandidateUrl(
+      rankSoundcloudEntries(soundcloudEntries, input),
+      [],
+      1,
+    );
+    if (soundcloudUrl) {
+      const result: PreviewPlaybackSource = {
+        url: soundcloudUrl,
+        source: "soundcloud",
+        kind: "full",
+        expiresAt: Date.now() + SOUNDCLOUD_STREAM_TTL_MS,
+      };
+      remember(streamCache, key, result, SOUNDCLOUD_STREAM_TTL_MS);
+      return result;
+    }
+  } catch (error) {
+    throw error;
   }
 
   throw new Error(

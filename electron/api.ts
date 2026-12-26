@@ -70,6 +70,9 @@ export type {
   DiscoverRadioTrack,
   DiscoverSource,
   DiscoverTrack,
+  TrackRadioRequest,
+  TrackRadioTrack,
+  TrackRadioResult,
 } from "./types";
 
 export interface SpotifyAuthStatus {

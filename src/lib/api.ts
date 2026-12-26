@@ -36,6 +36,8 @@ import type {
   DiscoverFeedbackRequest,
   DiscoverPayload,
   DiscoverRadioMix,
+  TrackRadioRequest,
+  TrackRadioResult,
 } from "@/types";
 import {
   LIKED_PLAYLIST_DESCRIPTION,
@@ -1859,6 +1861,15 @@ export const backend = {
     );
   },
 
+  async getTrackRadio(
+    request: TrackRadioRequest,
+  ): Promise<TrackRadioResult> {
+    if (!isElectron) {
+      return { seedSpotifyId: request.spotifyId ?? null, tracks: [], source: "fallback" };
+    }
+    return electronApi().invoke<TrackRadioResult>("radio:getForTrack", request);
+  },
+
   async sendDiscoverFeedback(
     request: DiscoverFeedbackRequest,
   ): Promise<DiscoverPayload> {
@@ -1946,6 +1957,37 @@ export const backend = {
       album: track.album,
       durationMs: track.durationMs,
       spotifyTrackId: track.spotifyTrackId ?? track.streamSpotifyId ?? null,
+      service,
+      force,
+    });
+  },
+
+  async resolveAlbumLink(
+    album: { id: string; title: string; artist: string; spotifyUrl?: string | null },
+    service: TrackLinkService,
+    force = false,
+  ): Promise<string | null> {
+    if (!isElectron) return null;
+    return electronApi().invoke<string | null>("album-links:resolve", {
+      id: album.id,
+      title: album.title,
+      artist: album.artist,
+      spotifyUrl: album.spotifyUrl ?? null,
+      service,
+      force,
+    });
+  },
+
+  async resolveArtistLink(
+    artist: { id: string; name: string; spotifyUrl?: string | null },
+    service: TrackLinkService,
+    force = false,
+  ): Promise<string | null> {
+    if (!isElectron) return null;
+    return electronApi().invoke<string | null>("artist-links:resolve", {
+      id: artist.id,
+      name: artist.name,
+      spotifyUrl: artist.spotifyUrl ?? null,
       service,
       force,
     });
