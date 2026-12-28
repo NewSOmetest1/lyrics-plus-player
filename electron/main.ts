@@ -773,6 +773,13 @@ function registerIpc(): void {
     return spotifyCatalog.search(query);
   });
 
+  ipcMain.handle("spotify:resolveLink", async (_event, input: unknown) => {
+    if (typeof input !== "string" || !input.trim()) {
+      throw new Error("A Spotify link is required.");
+    }
+    return spotifyCatalog.resolveLink(input);
+  });
+
   ipcMain.handle("spotify:artist", async (_event, payload: unknown) => {
     const record = (payload ?? {}) as {
       artistId?: unknown;

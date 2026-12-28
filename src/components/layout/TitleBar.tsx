@@ -7,7 +7,13 @@ import { cn } from "@/lib/cn";
 
 function LogoMark() {
   return (
-    <span className="relative flex h-[26px] w-[26px] items-center justify-center overflow-hidden rounded-[8px] bg-gradient-to-br from-[#ffcf70] via-[#ff9a3c] to-[#ff5e62] shadow-[0_2px_12px_rgba(255,154,60,.35)]">
+    <span
+      className="relative flex h-[26px] w-[26px] items-center justify-center overflow-hidden rounded-[8px] shadow-[0_2px_12px_var(--accent-glow)] transition-[background-color,box-shadow] duration-700"
+      style={{
+        background:
+          "linear-gradient(135deg, color-mix(in srgb, var(--accent) 72%, white 28%) 0%, var(--accent) 52%, color-mix(in srgb, var(--lucid-accent-secondary, var(--accent)) 78%, black 22%) 100%)",
+      }}
+    >
       <span className="flex items-end gap-[2px]">
         {[8, 14, 10, 6].map((height, index) => (
           <span

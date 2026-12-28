@@ -34,6 +34,8 @@ export type {
   SpotifyArtistSummary,
   SpotifyAlbumSummary,
   SpotifyCatalogTrack,
+  SpotifyLinkInfo,
+  SpotifyLinkKind,
   SpotifySearchCatalog,
   SpotifyArtistCatalog,
   SpotifyAlbumCatalog,

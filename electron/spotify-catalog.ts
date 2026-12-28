@@ -12,6 +12,8 @@ import type {
   SpotifyArtistCatalog,
   SpotifyArtistSummary,
   SpotifyCatalogTrack,
+  SpotifyLinkInfo,
+  SpotifyLinkKind,
   SpotifySearchCatalog,
 } from "./types";
 
@@ -513,6 +515,24 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Web-player tokens are routinely rate limited by the public Web API (429).
+ * Reads fall back to Spotify's partner GraphQL, so a rate-limit warning from
+ * the REST attempt is noise once the fallback returned data.
+ */
+function isRateLimitWarning(warning: string): boolean {
+  return (
+    /^Spotify Web API 429/.test(warning) ||
+    /API rate limit exceeded/i.test(warning)
+  );
+}
+
+function visibleWarnings(warnings: string[]): string[] {
+  return [...new Set(warnings)].filter(
+    (warning) => !isRateLimitWarning(warning),
+  );
+}
+
 async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -551,6 +571,159 @@ async function fetchText(url: string): Promise<string | null> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+
+export interface ParsedSpotifyLink {
+  kind: SpotifyLinkKind;
+  id: string;
+  url: string;
+}
+
+const SPOTIFY_LINK_KINDS: readonly SpotifyLinkKind[] = [
+  "track",
+  "album",
+  "artist",
+  "playlist",
+];
+const SPOTIFY_LINK_HOSTS = new Set([
+  "open.spotify.com",
+  "play.spotify.com",
+  "www.open.spotify.com",
+  "spotify.com",
+  "www.spotify.com",
+]);
+const SPOTIFY_SHORT_LINK_HOSTS = new Set([
+  "spotify.link",
+  "www.spotify.link",
+  "spotify.app.link",
+  "spoti.fi",
+]);
+const SPOTIFY_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
+const SPOTIFY_SHORT_URL_PATTERN =
+  /^https?:\/\/(?:[\w-]+\.)?(?:spotify\.link|spoti\.fi|spotify\.app\.link)\/\S*$/i;
+
+function isSpotifyLinkKind(value: string): value is SpotifyLinkKind {
+  return (SPOTIFY_LINK_KINDS as readonly string[]).includes(value);
+}
+
+function normalizedUrlInput(raw: string): string {
+  const input = raw.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(input)) return input;
+  if (
+    /^(?:(?:open|play|www)\.spotify\.com|spotify\.com|spotify\.link|spoti\.fi|spotify\.app\.link)\//i.test(
+      input,
+    )
+  ) {
+    return `https://${input}`;
+  }
+  return input;
+}
+
+/**
+ * Parse a full Spotify URL or spotify: URI. Short share links (spotify.link)
+ * are not expanded here; `expandSpotifyShortLink` resolves those first.
+ */
+export function parseSpotifyLink(raw: string): ParsedSpotifyLink | null {
+  const input = raw.trim();
+  if (!input) return null;
+
+  const uri = /^spotify:(track|album|artist|playlist):([A-Za-z0-9]{22})$/i.exec(
+    input,
+  );
+  if (uri) {
+    const kind = uri[1].toLowerCase() as SpotifyLinkKind;
+    const id = uri[2];
+    return { kind, id, url: `https://open.spotify.com/${kind}/${id}` };
+  }
+  const legacyPlaylist =
+    /^spotify:user:[^:]+:playlist:([A-Za-z0-9]{22})$/i.exec(input);
+  if (legacyPlaylist) {
+    const id = legacyPlaylist[1];
+    return { kind: "playlist", id, url: `https://open.spotify.com/playlist/${id}` };
+  }
+
+  const candidate = normalizedUrlInput(input);
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    return null;
+  }
+  if (!SPOTIFY_LINK_HOSTS.has(parsedUrl.hostname.toLowerCase())) return null;
+
+  const segments = parsedUrl.pathname.split("/").filter(Boolean);
+  if (segments[0]?.toLowerCase().startsWith("intl-")) segments.shift();
+  if (segments[0]?.toLowerCase() === "embed") segments.shift();
+  const kindRaw = segments[0]?.toLowerCase() ?? "";
+  if (!isSpotifyLinkKind(kindRaw)) return null;
+  const id = segments[1] ?? "";
+  if (!SPOTIFY_ID_PATTERN.test(id)) return null;
+  return {
+    kind: kindRaw,
+    id,
+    url: `https://open.spotify.com/${kindRaw}/${id}`,
+  };
+}
+
+export function isSpotifyLinkInput(raw: string): boolean {
+  const input = raw.trim();
+  return Boolean(parseSpotifyLink(input)) || SPOTIFY_SHORT_URL_PATTERN.test(input);
+}
+
+async function expandSpotifyShortLink(raw: string): Promise<string | null> {
+  const input = normalizedUrlInput(raw);
+  let host: string;
+  try {
+    host = new URL(input).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!SPOTIFY_SHORT_LINK_HOSTS.has(host)) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(input, {
+      redirect: "follow",
+      headers: {
+        Accept: "text/html,application/xhtml+xml",
+        "User-Agent": BROWSER_USER_AGENT,
+      },
+      signal: controller.signal,
+    });
+    const finalUrl = response.url;
+    if (parseSpotifyLink(finalUrl)) return finalUrl;
+    const html = await response.text().catch(() => "");
+    const match =
+      /https:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(?:track|album|artist|playlist)\/[A-Za-z0-9]{22}/i.exec(
+        html,
+      );
+    return match?.[0] ?? finalUrl ?? null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function linkInfo(
+  parsed: ParsedSpotifyLink,
+  title: string,
+  subtitle: string,
+  coverUrl: string | null,
+): SpotifyLinkInfo {
+  return {
+    kind: parsed.kind,
+    id: parsed.id,
+    url: parsed.url,
+    title,
+    subtitle,
+    coverUrl,
+  };
 }
 
 function parseEmbedNextData(html: string): EmbedNextData | null {
@@ -929,6 +1102,176 @@ export class SpotifyCatalogService {
     return finish(values);
   }
 
+  /**
+   * Resolve a pasted Spotify URL/URI into the same catalog shape as search,
+   * so the Spotify search view can display the linked track, artist, album or
+   * playlist immediately.
+   */
+  async resolveLink(rawInput: string): Promise<SpotifySearchCatalog> {
+    const input = rawInput.trim();
+    if (!input) throw new Error("Paste a Spotify link.");
+
+    let parsed = parseSpotifyLink(input);
+    if (!parsed && isSpotifyLinkInput(input)) {
+      const expanded = await expandSpotifyShortLink(input);
+      if (expanded) parsed = parseSpotifyLink(expanded);
+    }
+    if (!parsed) {
+      throw new Error(
+        "Paste a valid Spotify track, album, artist or playlist link.",
+      );
+    }
+
+    const cacheKey = `link:${parsed.kind}:${parsed.id}`;
+    const cached = this.cached<SpotifySearchCatalog>(cacheKey);
+    if (cached) return cached;
+
+    if (parsed.kind === "track") {
+      let track: SpotifyCatalogTrack | null = null;
+      const errors: string[] = [];
+      try {
+        const data = await this.web<WebTrack>(`/tracks/${parsed.id}`);
+        track = normalizeWebTrack(data);
+      } catch (error) {
+        errors.push(errorMessage(error));
+      }
+      if (!track) {
+        try {
+          track = await this.trackMetadata(parsed.id);
+        } catch (error) {
+          errors.push(errorMessage(error));
+        }
+      }
+      if (!track) {
+        throw new Error(
+          errors.join(" ") || "Spotify did not return this track.",
+        );
+      }
+      const catalog: SpotifySearchCatalog = {
+        query: parsed.url,
+        artists: [],
+        albums: [],
+        tracks: [track],
+        warnings: [],
+        link: linkInfo(parsed, track.title, track.artist, track.coverUrl),
+      };
+      return this.remember(cacheKey, catalog);
+    }
+
+    if (parsed.kind === "album") {
+      const result = await this.album(parsed.id);
+      const catalog: SpotifySearchCatalog = {
+        query: parsed.url,
+        artists: [],
+        albums: [result.album],
+        tracks: result.tracks,
+        warnings: result.warnings,
+        link: linkInfo(
+          parsed,
+          result.album.title,
+          result.album.artist || "Album",
+          result.album.coverUrl,
+        ),
+      };
+      return this.remember(cacheKey, catalog);
+    }
+
+    if (parsed.kind === "artist") {
+      const result = await this.artist(parsed.id);
+      const catalog: SpotifySearchCatalog = {
+        query: parsed.url,
+        artists: [result.artist],
+        albums: result.albums,
+        tracks: result.topTracks,
+        warnings: result.warnings,
+        link: linkInfo(
+          parsed,
+          result.artist.name,
+          "Artist",
+          result.artist.imageUrl,
+        ),
+      };
+      return this.remember(cacheKey, catalog);
+    }
+
+    const playlist = await this.fetchRadioPlaylist(parsed.id);
+    if (!playlist) {
+      throw new Error("Spotify did not return this playlist.");
+    }
+    const playlistLimit = 60;
+    const ids = playlist.ids.slice(0, playlistLimit);
+    const tracks: SpotifyRadioTrack[] = [];
+    let index = 0;
+    const workers = Array.from(
+      { length: Math.min(8, ids.length) },
+      async () => {
+        while (index < ids.length) {
+          const position = index;
+          index += 1;
+          const id = ids[position];
+          if (!id) continue;
+          try {
+            const meta = await this.trackMetadata(id);
+            if (!meta || !meta.title.trim() || !meta.artist.trim()) continue;
+            tracks.push({
+              id,
+              title: meta.title,
+              artist: meta.artist,
+              artists: meta.artists,
+              durationMs: meta.durationMs,
+              releaseDate: meta.releaseDate ?? null,
+              album: meta.album,
+              albumId: meta.albumId,
+              coverUrl: meta.coverUrl,
+              position,
+            });
+          } catch {
+            // One missing embed row must not sink the whole playlist.
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+    tracks.sort((a, b) => a.position - b.position);
+    if (tracks.length === 0) {
+      throw new Error("Spotify did not return tracks for this playlist.");
+    }
+    const catalogTracks: SpotifyCatalogTrack[] = tracks.map((track) => ({
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      artists: track.artists,
+      album: track.album ?? "",
+      albumId: track.albumId ?? null,
+      coverUrl: track.coverUrl ?? playlist.coverUrl,
+      durationMs: track.durationMs,
+      trackNumber: 0,
+      spotifyUrl: `https://open.spotify.com/track/${track.id}`,
+      playcount: null,
+      releaseDate: track.releaseDate,
+    }));
+    const warnings =
+      playlist.ids.length > playlistLimit
+        ? [
+            `Showing the first ${playlistLimit} of ${playlist.ids.length} tracks from this playlist.`,
+          ]
+        : [];
+    const catalog: SpotifySearchCatalog = {
+      query: parsed.url,
+      artists: [],
+      albums: [],
+      tracks: catalogTracks,
+      warnings,
+      link: linkInfo(
+        parsed,
+        playlist.name || "Spotify playlist",
+        `${playlist.ids.length} track${playlist.ids.length === 1 ? "" : "s"}`,
+        playlist.coverUrl,
+      ),
+    };
+    return this.remember(cacheKey, catalog);
+  }
+
   async search(rawQuery: string): Promise<SpotifySearchCatalog> {
     const term = rawQuery.trim();
     if (!term) {
@@ -972,11 +1315,7 @@ export class SpotifyCatalogService {
     if (fallback) {
       // The public API is frequently rate limited for web-player tokens. The
       // partner fallback is expected, so do not surface that transient error.
-      const visible = fallback.warnings.filter(
-        (warning) =>
-          !/^Spotify Web API 429/.test(warning) &&
-          !/API rate limit exceeded/i.test(warning),
-      );
+      const visible = visibleWarnings(fallback.warnings);
       this.rememberArtists(fallback.artists);
       return this.remember(cacheKey, { ...fallback, warnings: visible });
     }
@@ -1579,7 +1918,7 @@ export class SpotifyCatalogService {
       topTracks: [...uniqueTracks.values()].slice(0, 10),
       albums: albumList,
       latestRelease,
-      warnings: [...new Set(warnings)],
+      warnings: visibleWarnings(warnings),
     };
     this.artistCache?.remember(profile);
     return this.remember(cacheKey, result);
@@ -1740,7 +2079,7 @@ export class SpotifyCatalogService {
         coverUrl: album.coverUrl ?? fallback?.coverUrl ?? null,
       },
       tracks,
-      warnings: [...new Set(warnings)],
+      warnings: visibleWarnings(warnings),
     };
     return this.remember(cacheKey, result);
   }

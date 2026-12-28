@@ -1779,6 +1779,22 @@ export const backend = {
     return electronApi().invoke<SpotifySearchCatalog>("spotify:search", query);
   },
 
+  async resolveSpotifyLink(input: string): Promise<SpotifySearchCatalog> {
+    if (!isElectron) {
+      return {
+        query: input,
+        artists: [],
+        albums: [],
+        tracks: [],
+        warnings: ["Spotify link resolution needs the desktop app."],
+      };
+    }
+    return electronApi().invoke<SpotifySearchCatalog>(
+      "spotify:resolveLink",
+      input,
+    );
+  },
+
   async getSpotifyArtistCache(): Promise<SpotifyArtistCacheEntry[]> {
     if (!isElectron) return [];
     return electronApi().invoke<SpotifyArtistCacheEntry[]>(

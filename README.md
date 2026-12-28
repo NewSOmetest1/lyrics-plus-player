@@ -60,6 +60,7 @@ Screenshots use the built-in demo library from the browser preview.
   and Genius (public web search, plain text fallback). Local `.lrc` sidecars
   always win.
 - **Quick links menus** — copy/open Spotify and Genius links from track, album and artist pages.
+- **Paste Spotify links** — paste a track, album, artist, or playlist URL/URI into Search to resolve and open it directly (supports short share links).
 - **Lyrics search** — search every cached lyric line across the library, get a
   highlighted snippet, and jump to the matching timestamp or plain-text line.
 - **Browser preview** — the UI runs in a normal browser with a demo library and

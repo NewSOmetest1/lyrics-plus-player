@@ -29,6 +29,7 @@ import { backend } from "@/lib/api";
 import { PERSISTED_KEYS } from "@/lib/persistedSettings";
 import { findLocalTrackForSpotify } from "@/lib/spotifyMatch";
 import { streamQueueFromCatalog } from "@/lib/streamTrack";
+import { isSpotifyLinkInput } from "@/lib/spotifyLink";
 import {
   openArtistForAlbum,
   openCatalogTrackAlbum,
@@ -444,6 +445,9 @@ export function SearchView() {
   const focusLyricsLine = usePlayerStore((state) => state.focusLyricsLine);
 
   const searchSpotify = useSpotifyCatalogStore((state) => state.search);
+  const resolveSpotifyLink = useSpotifyCatalogStore(
+    (state) => state.resolveLink,
+  );
   const loadAlbumTracks = useSpotifyCatalogStore(
     (state) => state.loadAlbumTracks,
   );
@@ -485,9 +489,18 @@ export function SearchView() {
     return () => window.removeEventListener("lyricsplus:focus-search", focus);
   }, []);
 
+  const linkInput = isSpotifyLinkInput(search);
+
+  useEffect(() => {
+    if (linkInput && mode !== "spotify") setMode("spotify");
+  }, [linkInput, mode]);
+
   useEffect(() => {
     setDebounced(search);
-    const timer = window.setTimeout(() => setDebounced(search), 320);
+    const timer = window.setTimeout(
+      () => setDebounced(search),
+      isSpotifyLinkInput(search) ? 0 : 320,
+    );
     return () => window.clearTimeout(timer);
   }, [search]);
 
@@ -501,9 +514,14 @@ export function SearchView() {
       return;
     }
     let cancelled = false;
+    const resolvingLink = isSpotifyLinkInput(query);
+    if (resolvingLink) setSpotify(null);
     setLoading(true);
     setError(null);
-    void searchSpotify(query)
+    const request = resolvingLink
+      ? resolveSpotifyLink(query)
+      : searchSpotify(query);
+    void request
       .then((result) => {
         if (!cancelled) setSpotify(result);
       })
@@ -518,7 +536,7 @@ export function SearchView() {
     return () => {
       cancelled = true;
     };
-  }, [debounced, mode, searchSpotify]);
+  }, [debounced, mode, resolveSpotifyLink, searchSpotify]);
 
   useEffect(() => {
     if (mode !== "lyrics") return;
@@ -863,7 +881,7 @@ export function SearchView() {
                     ? "Search your local library…"
                     : mode === "lyrics"
                       ? "Search every cached lyric line…"
-                      : "Search artists, albums and tracks on Spotify…"
+                      : "Search Spotify or paste a track, album, artist or playlist link…"
                 }
                 className="h-11 w-full rounded-2xl border border-white/[0.08] bg-white/[0.04] pl-11 pr-12 text-[13px] text-white placeholder:text-white/25 outline-none transition focus:border-accent/40 focus:bg-white/[0.06] focus:shadow-[0_0_0_3px_rgba(184,255,79,.06)]"
               />
@@ -1068,14 +1086,16 @@ export function SearchView() {
             <div className="flex min-h-[280px] items-center justify-center">
               <div className="flex items-center gap-2.5 text-[12px] text-white/35">
                 <Loader2 className="h-4 w-4 animate-spin text-accent/70" />
-                Searching Spotify…
+                {isSpotifyLinkInput(debounced) ? "Resolving Spotify link…" : "Searching Spotify…"}
               </div>
             </div>
           ) : error ? (
             <div className="flex min-h-[260px] flex-col items-center justify-center rounded-2xl border border-rose-400/15 bg-rose-400/[0.03] px-8 py-10 text-center">
               <Disc3 className="h-6 w-6 text-rose-300/70" />
               <h2 className="mt-3 font-display text-[15px] font-bold text-white/70">
-                Spotify search failed
+                {isSpotifyLinkInput(debounced)
+                  ? "Could not open Spotify link"
+                  : "Spotify search failed"}
               </h2>
               <p className="mt-1.5 max-w-md text-[11.5px] leading-relaxed text-white/30">
                 {error}
@@ -1093,6 +1113,27 @@ export function SearchView() {
             </div>
           ) : spotify ? (
             <div className="space-y-8">
+              {spotify.link && (
+                <div className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.03] p-3">
+                  <SpotifyArtwork
+                    url={spotify.link.coverUrl}
+                    rounded={spotify.link.kind === "artist" ? "rounded-full" : "rounded-lg"}
+                    className="h-14 w-14 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[9px] font-bold uppercase tracking-[0.18em] text-accent/70">
+                      From Spotify link · {spotify.link.kind}
+                    </p>
+                    <h2 className="mt-0.5 truncate font-display text-[15px] font-bold text-white/90">
+                      {spotify.link.title}
+                    </h2>
+                    <p className="mt-0.5 truncate text-[10.5px] text-white/35">
+                      {spotify.link.subtitle}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {spotify.warnings.length > 0 && (
                 <p className="rounded-xl border border-amber-300/15 bg-amber-300/[0.04] px-3 py-2 text-[10.5px] leading-relaxed text-amber-200/55">
                   {spotify.warnings[0]}

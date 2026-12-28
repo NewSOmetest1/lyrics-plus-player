@@ -35,6 +35,7 @@ interface SpotifyCatalogState {
   albumNameCache: Record<string, SpotifyAlbumSummary | null>;
 
   search: (query: string) => Promise<SpotifySearchCatalog>;
+  resolveLink: (input: string) => Promise<SpotifySearchCatalog>;
   loadArtist: (
     artistId: string,
     fallbackName?: string,
@@ -74,6 +75,17 @@ export const useSpotifyCatalogStore = create<SpotifyCatalogState>((set, get) => 
     const cached = fresh(get().searchCache[key]);
     if (cached) return cached;
     const value = await backend.searchSpotify(query);
+    set((state) => ({
+      searchCache: { ...state.searchCache, [key]: { at: Date.now(), value } },
+    }));
+    return value;
+  },
+
+  resolveLink: async (input) => {
+    const key = normalize(input);
+    const cached = fresh(get().searchCache[key]);
+    if (cached) return cached;
+    const value = await backend.resolveSpotifyLink(input);
     set((state) => ({
       searchCache: { ...state.searchCache, [key]: { at: Date.now(), value } },
     }));

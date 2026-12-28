@@ -276,12 +276,25 @@ export interface SpotifyCatalogTrack {
   releaseDate?: string | null;
 }
 
+export type SpotifyLinkKind = "track" | "album" | "artist" | "playlist";
+
+export interface SpotifyLinkInfo {
+  kind: SpotifyLinkKind;
+  id: string;
+  url: string;
+  title: string;
+  subtitle: string;
+  coverUrl: string | null;
+}
+
 export interface SpotifySearchCatalog {
   query: string;
   artists: SpotifyArtistSummary[];
   albums: SpotifyAlbumSummary[];
   tracks: SpotifyCatalogTrack[];
   warnings: string[];
+  /** Present when the query was a Spotify link resolved to this catalog. */
+  link?: SpotifyLinkInfo | null;
 }
 
 export interface SpotifyArtistCatalog {
