@@ -865,11 +865,20 @@ export async function resolveFullStream(
 
   try {
     const entries = await searchEntries(query);
-    const youtubeUrl = await playableCandidateUrl(
-      rankYoutubeEntries(entries, input),
+    const rankedYoutube = rankYoutubeEntries(entries, input);
+    let youtubeUrl = await playableCandidateUrl(
+      rankedYoutube,
       youtubeArgs,
       3,
     );
+    if (!youtubeUrl) {
+      // visionos does not support cookies, so yt-dlp skips that client when
+      // cookies are configured (for example a Windows config.txt used to get
+      // past the bot check) and no format is available. Retry without the
+      // client override so the default clients can honor cookies before
+      // falling back to SoundCloud.
+      youtubeUrl = await playableCandidateUrl(rankedYoutube, [], 3);
+    }
 
     if (youtubeUrl) {
       const result: PreviewPlaybackSource = {
