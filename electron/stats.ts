@@ -10,12 +10,14 @@ import path from "node:path";
 import type {
   StatsData,
   StatsDayRecord,
+  TrackStatsMetadata,
   TrackStatsRecord,
 } from "./types";
 
 const EMPTY_STATS: StatsData = {
   version: 2,
   tracks: {},
+  metadata: {},
   days: {},
 };
 
@@ -49,6 +51,33 @@ function sanitizeRecord(value: unknown): TrackStatsRecord | null {
     playCount: Math.max(0, Math.floor(Number(record.playCount) || 0)),
     totalListenTime: Math.max(0, seconds(record.totalListenTime)),
     lastPlayedTimestamp: Math.max(0, Number(record.lastPlayedTimestamp) || 0),
+  };
+}
+
+function metadataText(value: unknown, limit: number): string {
+  return typeof value === "string" ? value.trim().slice(0, limit) : "";
+}
+
+function sanitizeMetadata(value: unknown): TrackStatsMetadata | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Partial<TrackStatsMetadata>;
+  const title = metadataText(record.title, 300);
+  const artist = metadataText(record.artist, 300);
+  if (!title || !artist) return null;
+  const coverUrl = metadataText(record.coverUrl, 2_000);
+  const spotifyTrackId = metadataText(record.spotifyTrackId, 40);
+  const durationMs = Number(record.durationMs);
+  return {
+    title,
+    artist,
+    album: metadataText(record.album, 300),
+    albumArtist: metadataText(record.albumArtist, 300) || null,
+    coverUrl: coverUrl.startsWith("https://") ? coverUrl : null,
+    spotifyTrackId: spotifyTrackId || null,
+    durationMs:
+      Number.isFinite(durationMs) && durationMs > 0
+        ? Math.round(durationMs)
+        : 0,
   };
 }
 
@@ -90,9 +119,10 @@ function backfillDays(data: StatsData): void {
 }
 
 /**
- * Personal listening analytics, persisted next to library.json. Paths are the
- * keys so a track keeps its history even when the stable numeric id changes
- * after the file is moved (and re-scanned).
+ * Personal listening analytics, persisted next to library.json. Local paths
+ * and stable stream keys (`spotify:<id>`) are the keys so a track keeps its
+ * history even when the stable numeric id changes after the file is moved
+ * (and re-scanned) or while it is played as a stream.
  */
 export class StatsStore {
   private data: StatsData;
@@ -118,6 +148,15 @@ export class StatsStore {
         }
       }
 
+      const metadata: Record<string, TrackStatsMetadata> = {};
+      if (parsed.metadata && typeof parsed.metadata === "object") {
+        for (const [key, value] of Object.entries(parsed.metadata)) {
+          if (!key) continue;
+          const clean = sanitizeMetadata(value);
+          if (clean) metadata[key] = clean;
+        }
+      }
+
       const days: Record<string, StatsDayRecord> = {};
       const hasDailyBuckets =
         parsed.days !== undefined && parsed.days !== null;
@@ -129,7 +168,7 @@ export class StatsStore {
         }
       }
 
-      const data: StatsData = { version: 2, tracks, days };
+      const data: StatsData = { version: 2, tracks, metadata, days };
       // A missing `days` field means the file predates daily history.
       if (!hasDailyBuckets) backfillDays(data);
       return data;
@@ -163,7 +202,11 @@ export class StatsStore {
   }
 
   /** Credit one completed (or 25s+) listening session. */
-  trackPlayed(trackPath: string, durationSec: number): TrackStatsRecord | null {
+  trackPlayed(
+    trackPath: string,
+    durationSec: number,
+    metadata?: unknown,
+  ): TrackStatsRecord | null {
     if (typeof trackPath !== "string" || trackPath.trim() === "") return null;
     const delta = seconds(durationSec);
     const existing = this.data.tracks[trackPath];
@@ -173,6 +216,8 @@ export class StatsStore {
       lastPlayedTimestamp: Date.now(),
     };
     this.data.tracks[trackPath] = record;
+    const cleanMetadata = sanitizeMetadata(metadata);
+    if (cleanMetadata) this.data.metadata[trackPath] = cleanMetadata;
     this.creditDay(trackPath, delta, true);
     this.save();
     return { ...record };

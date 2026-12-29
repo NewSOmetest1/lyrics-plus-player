@@ -3,6 +3,7 @@ import type {
   ReleaseTrack,
   SpotifyCatalogTrack,
   Track,
+  TrackStatsMetadata,
 } from "@/types";
 import { backend } from "@/lib/api";
 
@@ -139,6 +140,35 @@ export function streamQueueFromRelease(
   return release.tracks.map((track) =>
     streamTrackFromRelease(track, release, mode),
   );
+}
+
+/**
+ * Rebuild a playable full-stream row from the metadata snapshot stored in
+ * stats.json, so streamed history stays usable offline and after the catalog
+ * cache expires.
+ */
+export function streamTrackFromStats(
+  key: string,
+  metadata: TrackStatsMetadata,
+): Track {
+  const spotifyId = metadata.spotifyTrackId?.trim() ?? "";
+  const track = streamTrack(
+    {
+      spotifyId,
+      title: metadata.title,
+      artist: metadata.artist,
+      album: metadata.album,
+      albumArtist: metadata.albumArtist ?? metadata.artist,
+      coverUrl: metadata.coverUrl,
+      durationMs: metadata.durationMs,
+      releaseId: spotifyId ? `spotify-track-${spotifyId}` : "spotify-stats",
+    },
+    "full",
+  );
+  return {
+    ...track,
+    id: track.spotifyTrackId ? `stream:${track.spotifyTrackId}` : `stats:${key}`,
+  };
 }
 
 function isExpired(track: Track): boolean {

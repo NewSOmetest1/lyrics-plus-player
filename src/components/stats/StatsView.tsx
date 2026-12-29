@@ -15,6 +15,7 @@ import { backend } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatListenDuration, formatTime } from "@/lib/format";
 import { splitArtistNames } from "@/lib/artists";
+import { streamTrackFromStats } from "@/lib/streamTrack";
 import { usePlayerStore } from "@/store/playerStore";
 import { useToastStore } from "@/store/toastStore";
 import { useTrackMenuStore } from "@/store/contextMenuStore";
@@ -183,16 +184,46 @@ export function StatsView() {
     [tracks],
   );
 
+  // Stats keys are local paths or stable stream keys (`spotify:<id>`). Rebuild
+  // streamed tracks from their saved metadata snapshots.
+  const trackByStatsKey = useMemo(() => {
+    const map = new Map<string, Track>(trackByPath);
+    for (const [key, metadata] of Object.entries(stats?.metadata ?? {})) {
+      if (!map.has(key)) map.set(key, streamTrackFromStats(key, metadata));
+    }
+    return map;
+  }, [trackByPath, stats]);
+
   const entries = useMemo<StatsTrackEntry[]>(() => {
     if (!stats) return [];
-    const result: StatsTrackEntry[] = [];
-    for (const [trackPath, record] of Object.entries(stats.tracks)) {
-      const track = trackByPath.get(trackPath);
-      if (!track || record.playCount <= 0) continue;
-      result.push({ ...record, track });
+    const merged = new Map<string, StatsTrackEntry>();
+    for (const [key, record] of Object.entries(stats.tracks)) {
+      if (record.playCount <= 0) continue;
+      const track = trackByStatsKey.get(key);
+      if (!track) continue;
+      const spotifyId = track.isStream
+        ? track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim() || ""
+        : track.spotifyTrackId?.trim() || "";
+      // Local and streamed plays of the same Spotify track share one row.
+      const mergeKey = spotifyId ? `spotify:${spotifyId}` : `stats:${key}`;
+      const existing = merged.get(mergeKey);
+      if (!existing) {
+        merged.set(mergeKey, { ...record, track });
+        continue;
+      }
+      existing.playCount += record.playCount;
+      existing.totalListenTime =
+        Math.round((existing.totalListenTime + record.totalListenTime) * 10) /
+        10;
+      existing.lastPlayedTimestamp = Math.max(
+        existing.lastPlayedTimestamp,
+        record.lastPlayedTimestamp,
+      );
+      // Prefer the local file so the row keeps playing offline.
+      if (existing.track.isStream && !track.isStream) existing.track = track;
     }
-    return result;
-  }, [stats, trackByPath]);
+    return [...merged.values()];
+  }, [stats, trackByStatsKey]);
 
   const totals = useMemo(() => {
     // All-time totals include listening for files that are no longer part of
@@ -363,7 +394,7 @@ export function StatsView() {
 
         <ListeningActivity
           days={stats?.days ?? {}}
-          trackByPath={trackByPath}
+          trackByKey={trackByStatsKey}
           onPlay={(track) => void playTrack(track)}
         />
 

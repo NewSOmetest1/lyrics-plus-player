@@ -228,6 +228,7 @@ async function migrateCoverVariants(): Promise<void> {
 function readStatsPayload(payload: unknown): {
   trackPath: string;
   durationSec: number;
+  metadata?: unknown;
 } {
   if (typeof payload === "string") {
     return { trackPath: payload, durationSec: 0 };
@@ -237,6 +238,7 @@ function readStatsPayload(payload: unknown): {
     path?: unknown;
     durationSec?: unknown;
     seconds?: unknown;
+    metadata?: unknown;
   };
   const trackPath =
     typeof record.trackPath === "string"
@@ -248,6 +250,7 @@ function readStatsPayload(payload: unknown): {
   return {
     trackPath,
     durationSec: Number.isFinite(duration) ? Math.max(0, duration) : 0,
+    metadata: record.metadata,
   };
 }
 
@@ -960,8 +963,8 @@ function registerIpc(): void {
 
   ipcMain.handle("stats:get", () => stats.get());
   ipcMain.handle("stats:trackPlayed", (_event, payload: unknown) => {
-    const { trackPath, durationSec } = readStatsPayload(payload);
-    return stats.trackPlayed(trackPath, durationSec);
+    const { trackPath, durationSec, metadata } = readStatsPayload(payload);
+    return stats.trackPlayed(trackPath, durationSec, metadata);
   });
   ipcMain.handle("stats:addListenTime", (_event, payload: unknown) => {
     const { trackPath, durationSec } = readStatsPayload(payload);

@@ -37,6 +37,21 @@ export interface TrackStatsRecord {
   lastPlayedTimestamp: number;
 }
 
+/**
+ * Metadata snapshot stored for entries without a local file (full streams).
+ * Keeps top charts and memories readable offline and after the catalog cache
+ * expires.
+ */
+export interface TrackStatsMetadata {
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string | null;
+  coverUrl: string | null;
+  spotifyTrackId: string | null;
+  durationMs: number;
+}
+
 /** One local calendar day of listening, keyed by `YYYY-MM-DD`. */
 export interface StatsDayRecord {
   /** Actual listening time on this day, in seconds. */
@@ -50,6 +65,8 @@ export interface StatsDayRecord {
 export interface StatsData {
   version: 2;
   tracks: Record<string, TrackStatsRecord>;
+  /** Track metadata snapshots keyed like `tracks` (for streamed tracks). */
+  metadata: Record<string, TrackStatsMetadata>;
   /** Daily buckets for the activity heatmap and listening memories. */
   days: Record<string, StatsDayRecord>;
 }

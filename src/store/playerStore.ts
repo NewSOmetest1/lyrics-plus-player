@@ -17,6 +17,7 @@ import type {
   Track,
   TrackIndexClearResult,
   TrackRadioResult,
+  TrackStatsMetadata,
 } from "@/types";
 import { normalizeLyricsMode } from "@/types";
 import { backend } from "@/lib/api";
@@ -50,7 +51,10 @@ const PLAY_CREDIT_THRESHOLD_MS = 25_000;
 const STATS_FLUSH_INTERVAL_MS = 30_000;
 
 interface ListeningSession {
-  path: string;
+  /** Local path or stable stream key (`spotify:<id>` / normalized fallback). */
+  key: string;
+  /** Metadata snapshot sent once for streamed tracks without a local file. */
+  metadata: TrackStatsMetadata | null;
   listenedMs: number;
   recordedMs: number;
   lastPositionMs: number;
@@ -59,13 +63,56 @@ interface ListeningSession {
 
 let listeningSession: ListeningSession | null = null;
 
+/** Only local files and full streams are credited; 30s previews are ignored. */
+function isTrackedListening(track: Track | null | undefined): track is Track {
+  return Boolean(track && (!track.isStream || track.streamType === "full"));
+}
+
+function streamStatsMetadata(track: Track): TrackStatsMetadata {
+  const spotifyId =
+    track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim() || null;
+  return {
+    title: track.title,
+    artist: track.artist,
+    album: track.album || "",
+    albumArtist: track.albumArtist ?? null,
+    coverUrl: track.coverFullPath ?? track.coverPath ?? null,
+    spotifyTrackId: spotifyId,
+    durationMs: track.durationMs,
+  };
+}
+
+/**
+ * If a full stream belongs to a track that is already in the local library,
+ * write its history under that track's path so both play modes share one
+ * record. History recorded before the local copy appeared is merged by
+ * `spotifyTrackId` when Stats is rendered.
+ */
+function listeningTargetForTrack(track: Track): {
+  key: string;
+  metadata: TrackStatsMetadata | null;
+} {
+  if (!track.isStream) return { key: track.path, metadata: null };
+  const spotifyId =
+    track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim();
+  const local = spotifyId
+    ? usePlayerStore
+        .getState()
+        .tracks.find(
+          (item) => !item.isStream && item.spotifyTrackId === spotifyId,
+        )
+    : undefined;
+  if (local) return { key: local.path, metadata: null };
+  return { key: trackRadioKey(track), metadata: streamStatsMetadata(track) };
+}
+
 function recordSessionTime(session: ListeningSession): void {
   if (session.counted) {
     const remaining = session.listenedMs - session.recordedMs;
     if (remaining >= STATS_FLUSH_INTERVAL_MS) {
       session.recordedMs = session.listenedMs;
       void backend
-        .addListenTime(session.path, remaining / 1000)
+        .addListenTime(session.key, remaining / 1000)
         .catch(() => undefined);
     }
     return;
@@ -75,13 +122,19 @@ function recordSessionTime(session: ListeningSession): void {
   session.counted = true;
   session.recordedMs = session.listenedMs;
   void backend
-    .trackPlayed(session.path, session.listenedMs / 1000)
+    .trackPlayed(
+      session.key,
+      session.listenedMs / 1000,
+      session.metadata ?? undefined,
+    )
     .catch(() => undefined);
 }
 
-function beginListeningSession(trackPath: string, positionMs: number): void {
+function beginListeningSession(track: Track, positionMs: number): void {
+  const target = listeningTargetForTrack(track);
   listeningSession = {
-    path: trackPath,
+    key: target.key,
+    metadata: target.metadata,
     listenedMs: 0,
     recordedMs: 0,
     lastPositionMs: Math.max(0, positionMs),
@@ -100,7 +153,7 @@ function finalizeListeningSession(ended: boolean): void {
     const remaining = session.listenedMs - session.recordedMs;
     if (remaining >= 100) {
       void backend
-        .addListenTime(session.path, remaining / 1000)
+        .addListenTime(session.key, remaining / 1000)
         .catch(() => undefined);
     }
     return;
@@ -108,7 +161,11 @@ function finalizeListeningSession(ended: boolean): void {
 
   if (ended || session.listenedMs >= PLAY_CREDIT_THRESHOLD_MS) {
     void backend
-      .trackPlayed(session.path, session.listenedMs / 1000)
+      .trackPlayed(
+        session.key,
+        session.listenedMs / 1000,
+        session.metadata ?? undefined,
+      )
       .catch(() => undefined);
   }
 }
@@ -119,14 +176,29 @@ function finalizeListeningSession(ended: boolean): void {
  */
 function noteListeningSnapshot(
   snapshot: PlaybackSnapshot,
-  trackPath: string,
+  track: Track,
 ): void {
-  if (!listeningSession || listeningSession.path !== trackPath) {
-    beginListeningSession(trackPath, snapshot.positionMs);
+  const target = listeningTargetForTrack(track);
+  const existing = listeningSession;
+  if (!existing) {
+    beginListeningSession(track, snapshot.positionMs);
     return;
   }
+  if (existing.key !== target.key) {
+    // Keep the running stream session if its local copy appeared mid-play;
+    // the display layer still merges both records by spotifyTrackId.
+    const spotifyId = track.isStream
+      ? track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim()
+      : "";
+    const sameStream =
+      Boolean(spotifyId) && existing.metadata?.spotifyTrackId === spotifyId;
+    if (!sameStream) {
+      beginListeningSession(track, snapshot.positionMs);
+      return;
+    }
+  }
 
-  const session = listeningSession;
+  const session = existing;
   const delta = snapshot.positionMs - session.lastPositionMs;
   session.lastPositionMs = Math.max(0, snapshot.positionMs);
   if (snapshot.paused || snapshot.eof) {
@@ -137,7 +209,7 @@ function noteListeningSnapshot(
       if (remaining >= 100) {
         session.recordedMs = session.listenedMs;
         void backend
-          .addListenTime(session.path, remaining / 1000)
+          .addListenTime(session.key, remaining / 1000)
           .catch(() => undefined);
       }
     }
@@ -896,7 +968,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // A stream row becomes current immediately so the player, cover and
     // lyrics react; resolving the media URL then fills the same queue slot.
     finalizeListeningSession(false);
-    if (!track.isStream) beginListeningSession(track.path, start);
+    if (isTrackedListening(track)) beginListeningSession(track, start);
 
     set({
       currentTrack: playable,
@@ -1669,7 +1741,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       durationMs: snapshot.durationMs || current.durationMs,
       isPlaying: !snapshot.paused && !snapshot.eof,
     });
-    if (!current.isStream) noteListeningSnapshot(snapshot, current.path);
+    if (isTrackedListening(current)) noteListeningSnapshot(snapshot, current);
 
     // Autoplay/radio: pre-resolve next stream and refill queue near end.
     const duration = snapshot.durationMs || current.durationMs || 0;
@@ -1684,8 +1756,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (left <= 2) void get().maybeRefillRadio();
     }
 
-    // Streams never participate in the local crossfade/stat pipeline; their
-    // next track starts from the ended event instead.
+    // Streams do not participate in the local crossfade pipeline; their next
+    // track starts from the ended event instead.
     if (current.isStream) return;
 
     // Start the next track a little before the end so both decks can overlap.
@@ -1725,7 +1797,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   handleEnded: () => {
-    if (!get().currentTrack?.isStream) finalizeListeningSession(true);
+    finalizeListeningSession(true);
     void get().next(true);
   },
 

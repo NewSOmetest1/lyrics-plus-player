@@ -65,11 +65,11 @@ function HeatmapCell({
 
 export function ListeningActivity({
   days,
-  trackByPath,
+  trackByKey,
   onPlay,
 }: {
   days: Record<string, StatsDayRecord>;
-  trackByPath: Map<string, Track>;
+  trackByKey: Map<string, Track>;
   onPlay: (track: Track) => void;
 }) {
   const [today] = useState(() => new Date());
@@ -104,15 +104,31 @@ export function ListeningActivity({
     > = [];
 
     for (const memory of memories) {
-      const resolved = memory.tracks.flatMap((entry) => {
-        const track = trackByPath.get(entry.path);
-        return track ? [{ track, seconds: entry.seconds }] : [];
-      });
+      const merged = new Map<string, { track: Track; seconds: number }>();
+      for (const entry of memory.tracks) {
+        const track = trackByKey.get(entry.path);
+        if (!track) continue;
+        const spotifyId =
+          track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim() || "";
+        const mergeKey = spotifyId
+          ? `spotify:${spotifyId}`
+          : `stats:${entry.path}`;
+        const existing = merged.get(mergeKey);
+        if (!existing) {
+          merged.set(mergeKey, { track, seconds: entry.seconds });
+          continue;
+        }
+        existing.seconds =
+          Math.round((existing.seconds + entry.seconds) * 10) / 10;
+        // Prefer the local file so playback works offline.
+        if (existing.track.isStream && !track.isStream) existing.track = track;
+      }
+      const resolved = [...merged.values()];
       if (resolved.length > 0) cards.push({ ...memory, resolved });
     }
 
     return cards;
-  }, [days, today, trackByPath]);
+  }, [days, today, trackByKey]);
 
   return (
     <>

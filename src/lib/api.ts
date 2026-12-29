@@ -32,6 +32,7 @@ import type {
   Track,
   TrackFileDeleteResult,
   TrackIndexClearResult,
+  TrackStatsMetadata,
   TrackStatsRecord,
   DiscoverFeedbackRequest,
   DiscoverPayload,
@@ -237,6 +238,45 @@ function readDemoStats(): StatsData {
       }
     }
 
+    const metadata: Record<string, TrackStatsMetadata> = {};
+    if (parsed.metadata && typeof parsed.metadata === "object") {
+      for (const [key, value] of Object.entries(parsed.metadata)) {
+        if (!key || !value || typeof value !== "object") continue;
+        const raw = value as Partial<TrackStatsMetadata>;
+        const title =
+          typeof raw.title === "string" ? raw.title.trim().slice(0, 300) : "";
+        const artist =
+          typeof raw.artist === "string" ? raw.artist.trim().slice(0, 300) : "";
+        if (!title || !artist) continue;
+        const coverUrl =
+          typeof raw.coverUrl === "string" &&
+          raw.coverUrl.trim().startsWith("https://")
+            ? raw.coverUrl.trim().slice(0, 2_000)
+            : null;
+        metadata[key] = {
+          title,
+          artist,
+          album:
+            typeof raw.album === "string"
+              ? raw.album.trim().slice(0, 300)
+              : "",
+          albumArtist:
+            typeof raw.albumArtist === "string" && raw.albumArtist.trim()
+              ? raw.albumArtist.trim().slice(0, 300)
+              : null,
+          coverUrl,
+          spotifyTrackId:
+            typeof raw.spotifyTrackId === "string" && raw.spotifyTrackId.trim()
+              ? raw.spotifyTrackId.trim().slice(0, 40)
+              : null,
+          durationMs:
+            Number.isFinite(Number(raw.durationMs)) && Number(raw.durationMs) > 0
+              ? Math.round(Number(raw.durationMs))
+              : 0,
+        };
+      }
+    }
+
     const days: Record<string, StatsDayRecord> = {};
     if (parsed.days && typeof parsed.days === "object") {
       for (const [key, value] of Object.entries(parsed.days)) {
@@ -257,9 +297,9 @@ function readDemoStats(): StatsData {
       }
     }
 
-    return { version: 2, tracks, days };
+    return { version: 2, tracks, metadata, days };
   } catch {
-    return { version: 2, tracks: {}, days: {} };
+    return { version: 2, tracks: {}, metadata: {}, days: {} };
   }
 }
 
@@ -296,7 +336,11 @@ function writeDemoStats(stats: StatsData): void {
   }
 }
 
-function demoTrackPlayed(trackPath: string, durationSec: number): void {
+function demoTrackPlayed(
+  trackPath: string,
+  durationSec: number,
+  metadata?: TrackStatsMetadata,
+): void {
   const data = readDemoStats();
   const duration = roundSeconds(durationSec);
   const existing = data.tracks[trackPath];
@@ -307,6 +351,7 @@ function demoTrackPlayed(trackPath: string, durationSec: number): void {
     ),
     lastPlayedTimestamp: Date.now(),
   };
+  if (metadata) data.metadata[trackPath] = metadata;
   demoCreditDay(data, trackPath, duration, true);
   writeDemoStats(data);
 }
@@ -1619,14 +1664,19 @@ export const backend = {
   },
 
   /** Credit one play (>25 s or reached the end) and its actual listen time. */
-  async trackPlayed(trackPath: string, durationSec: number): Promise<void> {
+  async trackPlayed(
+    trackPath: string,
+    durationSec: number,
+    metadata?: TrackStatsMetadata,
+  ): Promise<void> {
     if (!isElectron) {
-      demoTrackPlayed(trackPath, durationSec);
+      demoTrackPlayed(trackPath, durationSec, metadata);
       return;
     }
     await electronApi().invoke<void>("stats:trackPlayed", {
       trackPath,
       durationSec,
+      metadata,
     });
   },
 
