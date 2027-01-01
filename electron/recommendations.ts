@@ -9,6 +9,7 @@ import path from "node:path";
 
 import { areArtistsMatching, artistPhoneticKey } from "../shared/translit";
 import { isSpotifyTrackOnPC, spotifyKey } from "../shared/spotifyMatch";
+import { trackIdentityKey } from "../shared/trackKey";
 import type { PlaylistStore } from "./playlists";
 import type { StatsStore } from "./stats";
 import type {
@@ -204,9 +205,7 @@ function artistKey(name: string): string {
 }
 
 function trackKey(id: string, title: string, artist: string): string {
-  return id
-    ? `spotify:${id}`
-    : `meta:${spotifyKey(title)}|${artistKey(artist)}`;
+  return trackIdentityKey(id, title, artist);
 }
 
 function readJson<T>(file: string): T | null {
@@ -225,13 +224,14 @@ function writeJson(file: string, value: unknown): void {
   renameSync(tmp, file);
 }
 
-function asStringArray(value: unknown): string[] {
+function asStringArray(value: unknown, limit: number | null = MAX_FEEDBACK_KEYS): string[] {
   if (!Array.isArray(value)) return [];
-  return value
+  const items = value
     .filter((item): item is string => typeof item === "string")
     .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, MAX_FEEDBACK_KEYS);
+    .filter(Boolean);
+  // Radio `excludeKeys` grow with an endless queue, so they pass limit = null.
+  return limit === null ? items : items.slice(0, limit);
 }
 
 function emptyFeedback(): DiscoverFeedback {
@@ -568,10 +568,6 @@ export class RecommendationsService {
     string,
     SpotifyCatalogTrack | null
   >();
-  private readonly radioCache = new Map<
-    string,
-    { expiresAt: number; result: TrackRadioResult }
-  >();
 
   constructor(private readonly deps: RecommendationsDeps) {
     this.cacheFile = path.join(deps.userDataDir, "discover-cache.json");
@@ -648,7 +644,7 @@ export class RecommendationsService {
   async getTrackRadio(raw: unknown): Promise<TrackRadioResult> {
     const request = this.normalizeTrackRadioRequest(raw);
     const limit = request.limit ?? 25;
-    const exclude = new Set(asStringArray(request.excludeKeys));
+    const exclude = new Set(request.excludeKeys ?? []);
     const localTracks = this.deps.store.getTracks();
     const liked = this.loadSpotifyLiked();
     const localByPath = new Map(
@@ -671,17 +667,10 @@ export class RecommendationsService {
       : trackKey("", request.title, request.artist);
     exclude.add(seedKey);
 
-    const cacheKey = `radio:${seedSpotifyId || `${artistKey(request.artist)}|${spotifyKey(request.title)}`}`;
-    const cached = this.radioCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return {
-        ...cached.result,
-        tracks: cached.result.tracks
-          .filter((track) => !exclude.has(track.key))
-          .slice(0, limit),
-      };
-    }
-
+    // No result cache here: every request filters the current pool by the
+    // renderer's growing excludeKeys, so an exhausted seed yields an empty
+    // page instead of replaying one truncated batch forever. The underlying
+    // Spotify mix itself is cached by SpotifyCatalogService.radioForSeed.
     const feedback = this.loadFeedback();
     const disliked = new Set(feedback.dislikedTrackKeys);
     const out: TrackRadioTrack[] = [];
@@ -739,16 +728,11 @@ export class RecommendationsService {
       });
     }
 
-    const result: TrackRadioResult = {
+    return {
       seedSpotifyId,
       tracks: out.slice(0, limit),
       source,
     };
-    this.radioCache.set(cacheKey, {
-      expiresAt: Date.now() + 30 * 60 * 1000,
-      result,
-    });
-    return result;
   }
 
   private normalizeTrackRadioRequest(raw: unknown): TrackRadioRequest & { limit: number } {
@@ -773,7 +757,7 @@ export class RecommendationsService {
       artist,
       duration,
       limit: Math.min(50, Math.max(5, limitRaw)),
-      excludeKeys: asStringArray(record.excludeKeys),
+      excludeKeys: asStringArray(record.excludeKeys, null),
     };
   }
 
@@ -835,8 +819,11 @@ export class RecommendationsService {
           areArtistsMatching(item.artist, artist),
       ) ??
       null;
+    // Prefer the local track's linked id so renderer-side queue keys, which
+    // derive from the local record, stay identical to the server's keys.
+    const identityId = local?.spotifyTrackId?.trim() || spotifyId || null;
     return {
-      key: spotifyId ? `spotify:${spotifyId}` : trackKey("", title, artist),
+      key: trackKey(identityId ?? "", title, artist),
       spotifyId,
       title,
       artist,

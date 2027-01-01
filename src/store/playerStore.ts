@@ -20,6 +20,7 @@ import type {
   TrackStatsMetadata,
 } from "@/types";
 import { normalizeLyricsMode } from "@/types";
+import { trackIdentityKey } from "../../shared/trackKey";
 import { backend } from "@/lib/api";
 import { ensureWordTimings, parseLrc, parsePlainLyrics } from "@/lib/lrc";
 import {
@@ -613,15 +614,38 @@ function refreshedQueue(state: PlayerState, tracks: Track[]) {
   return { playbackQueue, queueIndex, shuffleOrder };
 }
 
+const RECENT_RADIO_SEED_WINDOW = 3;
+const RADIO_REFILL_TRIGGER_LEFT = 5;
+const RADIO_REFILL_EMPTY_COOLDOWN_MS = 30_000;
+const RADIO_REFILL_ERROR_COOLDOWN_MS = 10_000;
+
 let radioRequestToken = 0;
 let lastRadioFillKey = "";
 let lastPrefetchKey = "";
-let radioRefillInFlight = false;
+let radioRefillPromise: Promise<void> | null = null;
+let radioRefillCooldownUntil = 0;
+const radioExhaustedSeedKeys = new Set<string>();
+let recentPlayedTracks: Track[] = [];
 
 function trackRadioKey(track: Track): string {
-  const spotifyId = track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim();
-  if (spotifyId) return `spotify:${spotifyId}`;
-  return `track:${normalizeLookup(track.title)}::${normalizeLookup(track.artist)}`;
+  return trackIdentityKey(
+    track.streamSpotifyId?.trim() || track.spotifyTrackId?.trim(),
+    track.title,
+    track.artist,
+  );
+}
+
+function rememberPlayedTrack(track: Track): void {
+  const key = trackRadioKey(track);
+  recentPlayedTracks = [
+    track,
+    ...recentPlayedTracks.filter((item) => trackRadioKey(item) !== key),
+  ].slice(0, RECENT_RADIO_SEED_WINDOW);
+}
+
+function resetRadioRefillState(): void {
+  radioExhaustedSeedKeys.clear();
+  radioRefillCooldownUntil = 0;
 }
 
 function normalizeLookup(value: string): string {
@@ -641,7 +665,9 @@ function toQueueTrackFromRadio(entry: TrackRadioResult["tracks"][number], localT
     : undefined;
   const match = local ?? byId;
   if (match) {
-    return { ...match, radioSource: true };
+    const spotifyId =
+      match.spotifyTrackId?.trim() || entry.spotifyId?.trim() || null;
+    return { ...match, spotifyTrackId: spotifyId, radioSource: true };
   }
   return {
     id: `radio:${entry.spotifyId || normalizeLookup(entry.title + "-" + entry.artist)}`,
@@ -813,6 +839,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   fillRadioQueue: async (seed, options) => {
     const limit = options?.limit ?? 25;
     const token = ++radioRequestToken;
+    resetRadioRefillState();
     const seedKey = trackRadioKey(seed);
     const fillKey = `${seedKey}:${options?.replace ? "replace" : "append"}`;
     if (!options?.replace && fillKey === lastRadioFillKey && get().radioLoading) return;
@@ -847,6 +874,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   startTrackRadio: async (track) => {
     const token = ++radioRequestToken;
+    resetRadioRefillState();
     set({ radioLoading: true, radioSeed: track });
     await get().playTrack(track, 0, [track], { queueIndex: 0 });
     try {
@@ -883,43 +911,87 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   maybeRefillRadio: async () => {
-    const state = get();
-    if (!useSettingsStore.getState().autoplayRadio || radioRefillInFlight || state.radioLoading) return;
-    const queue = state.playbackQueue;
-    if (queue.length === 0) return;
-    const remaining = queue.length - (state.queueIndex + 1);
-    if (remaining > 2) return;
-    const seed = state.radioSeed ?? state.currentTrack;
-    if (!seed) return;
-    radioRefillInFlight = true;
-    const token = radioRequestToken;
-    try {
-      const excludeKeys = Array.from(new Set(queue.map(queueTrackKey)));
-      const result = await backend.getTrackRadio({
-        spotifyId: seed.streamSpotifyId || seed.spotifyTrackId || undefined,
-        title: seed.title,
-        artist: seed.artist,
-        duration: seed.durationMs || undefined,
-        limit: 20,
-        excludeKeys,
-      });
-      if (token !== radioRequestToken) return;
-      const mapped = result.tracks.map((entry) => toQueueTrackFromRadio(entry, get().tracks));
-      const latest = get();
-      const nextQueue = mergeRadioQueue(latest.playbackQueue, mapped, trackRadioKey(seed));
-      if (nextQueue.length !== latest.playbackQueue.length) {
-        const queueIndex = queueSlot(nextQueue, latest.currentTrack ?? seed, latest.queueIndex);
-        set({
-          playbackQueue: nextQueue,
-          queueIndex,
-          shuffleOrder: latest.shuffle ? shuffleSlots(nextQueue.length, queueIndex) : latest.shuffleOrder,
-        });
+    if (radioRefillPromise) return radioRefillPromise;
+    const run = async (): Promise<void> => {
+      const state = get();
+      if (!useSettingsStore.getState().autoplayRadio || state.radioLoading) return;
+      const queue = state.playbackQueue;
+      if (queue.length === 0) return;
+      const remaining = queue.length - (state.queueIndex + 1);
+      if (remaining > RADIO_REFILL_TRIGGER_LEFT) return;
+      if (Date.now() < radioRefillCooldownUntil) return;
+      const initialSeed = state.radioSeed ?? state.currentTrack;
+      if (!initialSeed) return;
+
+      const token = radioRequestToken;
+      const queueKeys = new Set(queue.map(queueTrackKey));
+      const candidates: Track[] = [];
+      const candidateKeys = new Set<string>();
+      const addCandidate = (track: Track | null | undefined): void => {
+        if (!track) return;
+        const key = queueTrackKey(track);
+        if (candidateKeys.has(key)) return;
+        candidateKeys.add(key);
+        candidates.push(track);
+      };
+      // Start with the current radio seed, then rotate through the last few
+      // played tracks when its source pool is exhausted.
+      addCandidate(initialSeed);
+      for (const recent of recentPlayedTracks) addCandidate(recent);
+      addCandidate(state.currentTrack);
+
+      let failed = false;
+      for (const seed of candidates) {
+        const seedKey = queueTrackKey(seed);
+        if (radioExhaustedSeedKeys.has(seedKey)) continue;
+        try {
+          const result = await backend.getTrackRadio({
+            spotifyId: seed.streamSpotifyId || seed.spotifyTrackId || undefined,
+            title: seed.title,
+            artist: seed.artist,
+            duration: seed.durationMs || undefined,
+            limit: 20,
+            excludeKeys: Array.from(new Set([...queueKeys, seedKey])),
+          });
+          if (token !== radioRequestToken) return;
+          const mapped = result.tracks.map((entry) =>
+            toQueueTrackFromRadio(entry, get().tracks),
+          );
+          const latest = get();
+          const nextQueue = mergeRadioQueue(latest.playbackQueue, mapped, seedKey);
+          if (nextQueue.length > latest.playbackQueue.length) {
+            const queueIndex = queueSlot(
+              nextQueue,
+              latest.currentTrack ?? seed,
+              latest.queueIndex,
+            );
+            set({
+              playbackQueue: nextQueue,
+              queueIndex,
+              radioSeed: seed,
+              shuffleOrder: latest.shuffle
+                ? shuffleSlots(nextQueue.length, queueIndex)
+                : latest.shuffleOrder,
+            });
+            radioRefillCooldownUntil = 0;
+            return;
+          }
+          radioExhaustedSeedKeys.add(seedKey);
+        } catch (error) {
+          failed = true;
+          console.warn("[radio] refill failed:", error);
+        }
       }
-    } catch (error) {
-      console.warn("[radio] refill failed:", error);
-    } finally {
-      radioRefillInFlight = false;
-    }
+      radioRefillCooldownUntil =
+        Date.now() +
+        (failed
+          ? RADIO_REFILL_ERROR_COOLDOWN_MS
+          : RADIO_REFILL_EMPTY_COOLDOWN_MS);
+    };
+    radioRefillPromise = run().finally(() => {
+      radioRefillPromise = null;
+    });
+    return radioRefillPromise;
   },
 
   prefetchUpcomingStream: async () => {
@@ -969,6 +1041,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // lyrics react; resolving the media URL then fills the same queue slot.
     finalizeListeningSession(false);
     if (isTrackedListening(track)) beginListeningSession(track, start);
+    rememberPlayedTrack(track);
 
     set({
       currentTrack: playable,
@@ -1172,6 +1245,33 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (repeat === "all" || !auto) {
         index = 0;
       } else {
+        // Let an in-flight (or freshly triggered) radio refill finish before
+        // declaring the queue over, otherwise a slow network response loses
+        // the continuation race at the end of the last track.
+        if (useSettingsStore.getState().autoplayRadio) {
+          await (radioRefillPromise ?? get().maybeRefillRadio()).catch(
+            () => undefined,
+          );
+          const latest = get();
+          const latestQueue =
+            latest.playbackQueue.length > 0 ? latest.playbackQueue : latest.tracks;
+          const latestPos = latest.shuffleOrder.length
+            ? latest.shuffleOrder.indexOf(latest.queueIndex)
+            : latest.queueIndex;
+          const nextPos = latestPos + 1;
+          if (nextPos < latestQueue.length) {
+            const nextSlot = latest.shuffleOrder.length
+              ? latest.shuffleOrder[nextPos] ?? nextPos
+              : nextPos;
+            const nextTrack = latestQueue[nextSlot];
+            if (nextTrack) {
+              await get().playTrack(nextTrack, 0, latestQueue, {
+                queueIndex: nextSlot,
+              });
+              return;
+            }
+          }
+        }
         set({ isPlaying: false });
         await backend.pause();
         return;
@@ -1753,7 +1853,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
       const queueState = get().playbackQueue;
       const left = queueState.length - (get().queueIndex + 1);
-      if (left <= 2) void get().maybeRefillRadio();
+      if (left <= RADIO_REFILL_TRIGGER_LEFT) void get().maybeRefillRadio();
     }
 
     // Streams do not participate in the local crossfade pipeline; their next
