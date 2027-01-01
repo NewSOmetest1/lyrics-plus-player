@@ -68,6 +68,7 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
   const [userBrowsing, setUserBrowsing] = useState(false);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchFocusTick, setSearchFocusTick] = useState(0);
   const [query, setQuery] = useState("");
   const [selectedResult, setSelectedResult] = useState(0);
   const [focusedLine, setFocusedLine] = useState<{
@@ -171,14 +172,22 @@ export function LyricsViewer({ mode }: LyricsViewerProps) {
     const openSearch = () => {
       if (displayLines.length === 0) return;
       setSearchOpen(true);
-      requestAnimationFrame(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      });
+      setSearchFocusTick((tick) => tick + 1);
     };
     window.addEventListener("lyricsplus:lyrics-search", openSearch);
     return () => window.removeEventListener("lyricsplus:lyrics-search", openSearch);
   }, [displayLines.length]);
+
+  // Focus only after the overlay has actually committed, so the input exists
+  // even when the open request was dispatched outside React's event system or
+  // the next animation frame is throttled.
+  useEffect(() => {
+    if (!searchOpen) return;
+    const input = searchInputRef.current;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.select();
+  }, [searchOpen, searchFocusTick]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
